@@ -84,11 +84,13 @@ function AgentCredentials({
   projectId,
   agent,
   onIssued,
+  onRefresh,
 }: {
   workspaceSlug: string;
   projectId: string;
   agent: TCoordinationAgent;
   onIssued: (secret: Secret) => void;
+  onRefresh: Props["onRefresh"];
 }) {
   const {
     data: keys,
@@ -117,7 +119,7 @@ function AgentCredentials({
             try {
               const credential = await service.createAgentCredential(workspaceSlug, projectId, agent.id);
               onIssued({ name: agent.name, credential });
-              await refresh();
+              await Promise.all([refresh(), onRefresh()]);
             } catch (failure) {
               setError(coordinationError(failure));
             } finally {
@@ -196,7 +198,7 @@ function AgentCredentials({
                       { revalidate: false }
                     );
                     setRevoking(null);
-                    await refresh();
+                    await Promise.all([refresh(), onRefresh()]);
                   } catch (failure) {
                     setError(coordinationError(failure));
                   } finally {
@@ -304,6 +306,7 @@ export function ProjectAgents({ workspaceSlug, projectId, canAdmin, agents, onRe
                   projectId={projectId}
                   agent={agent}
                   onIssued={setSecret}
+                  onRefresh={onRefresh}
                 />
               )}
             </li>

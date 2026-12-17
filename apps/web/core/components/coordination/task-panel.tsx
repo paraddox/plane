@@ -6,7 +6,7 @@
 
 import { useState } from "react";
 import { Check, ExternalLink, GitPullRequest, RefreshCw, ShieldCheck, X } from "lucide-react";
-import useSWR from "swr";
+import { useTaskOverview } from "@/hooks/use-task-overview";
 import { API_BASE_URL } from "@plane/constants";
 import { Button } from "@plane/propel/button";
 import type { TContractStatus } from "@plane/types";
@@ -19,6 +19,7 @@ const service = new CoordinationService();
 const field =
   "w-full min-w-0 rounded border border-subtle bg-surface-1 px-3 py-2 text-body-sm-regular disabled:opacity-60";
 const statuses: Record<TContractStatus, string> = {
+  manual: "Manual",
   draft: "Draft",
   ready: "Ready for agent",
   in_progress: "In progress",
@@ -43,14 +44,7 @@ export type TaskCoordinationPanelProps = {
 export function TaskCoordinationPanel(props: TaskCoordinationPanelProps) {
   const { workspaceSlug, projectId, issueId, actorId, creatorId, members, canAdmin, canWrite } = props;
   const { pending } = useTaskWriteState(workspaceSlug, projectId, issueId);
-  const {
-    data,
-    error: loadError,
-    mutate,
-    isLoading,
-  } = useSWR(["task-coordination", workspaceSlug, projectId, issueId], () =>
-    service.overview(workspaceSlug, projectId, issueId)
-  );
+  const { data, error: loadError, mutate, isLoading } = useTaskOverview(workspaceSlug, projectId, issueId);
   const [acting, setBusy] = useState(false);
   const busy = acting || pending || !!loadError;
   const [error, setError] = useState("");
@@ -86,6 +80,7 @@ export function TaskCoordinationPanel(props: TaskCoordinationPanelProps) {
     }
   }
 
+  if (contract?.status === "manual" || (!contract && !loadError)) return null;
   if (isLoading)
     return (
       <section className="border-y border-subtle py-5 text-body-sm-regular" aria-busy="true">

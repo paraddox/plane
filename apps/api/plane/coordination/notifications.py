@@ -27,6 +27,7 @@ from plane.db.models import (
     CoordinationSequence,
     RunTarget,
 )
+from .modes import current_dispatch
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +255,10 @@ def deliver(delivery_id):
         if delivery.status == "sending" and delivery.locked_until and delivery.locked_until > now:
             return
         if delivery.next_attempt_at > now:
+            return
+        if delivery.event.kind == "task.ready" and not current_dispatch(delivery.event):
+            delivery.status, delivery.last_error = "cancelled", "task_no_longer_ready"
+            delivery.save(update_fields=["status", "last_error"])
             return
         try:
             subscription_access(delivery.subscription, delivery.event)

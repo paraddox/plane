@@ -164,7 +164,7 @@ def answer_question(request, project, issue_id, question_id, data):
     )
     if request.user.pk != question.respondent_id and not is_task_owner(request.user, contract):
         raise PermissionDenied("Only the intended respondent or task owner may answer this question.")
-    if contract.status in ("merging", "merged", "cancelled", "draft") or question.resolved_at:
+    if contract.status in ("manual", "merging", "merged", "cancelled", "draft") or question.resolved_at:
         raise CoordinationConflict("This question is no longer open for answers.")
     serializer = AnswerInputSerializer(data=data)
     serializer.is_valid(raise_exception=True)

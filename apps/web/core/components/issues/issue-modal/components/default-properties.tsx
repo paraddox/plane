@@ -27,10 +27,12 @@ import { StateDropdown } from "@/components/dropdowns/state/dropdown";
 import { ParentIssuesListModal } from "@/components/issues/parent-issues-list-modal";
 import { IssueLabelSelect } from "@/components/issues/select";
 import { TaskReleaseSelect } from "@/components/coordination/task-release-select";
+import { TaskExecutionSelect } from "@/components/coordination/task-execution-select";
 // helpers
 // hooks
 import { useProjectEstimates } from "@/hooks/store/estimates";
 import { useProject } from "@/hooks/store/use-project";
+import { useTaskPermissions } from "@/hooks/store/use-task-permissions";
 import { useUserPermissions } from "@/hooks/store/user";
 import { usePlatformOS } from "@/hooks/use-platform-os";
 // plane web components
@@ -72,6 +74,8 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
   const { getProjectById } = useProject();
   const { isMobile } = usePlatformOS();
   const { allowPermissions } = useUserPermissions();
+  const existingId = !isDraft ? id : undefined;
+  const { canChangeMode } = useTaskPermissions(workspaceSlug, projectId ?? "", existingId);
   // derived values
   const projectDetails = getProjectById(projectId);
 
@@ -88,6 +92,26 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
 
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {projectId && (
+        <Controller
+          control={control}
+          name="execution_mode"
+          render={({ field: { value, onChange } }) => (
+            <div className="min-w-0 rounded border border-strong px-2">
+              <TaskExecutionSelect
+                workspaceSlug={workspaceSlug}
+                projectId={projectId}
+                value={value}
+                disabled={!!existingId && !canChangeMode}
+                onChange={(mode) => {
+                  onChange(mode);
+                  handleFormChange();
+                }}
+              />
+            </div>
+          )}
+        />
+      )}
       {projectId && (
         <Controller
           control={control}

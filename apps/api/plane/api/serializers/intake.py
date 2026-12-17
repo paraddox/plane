@@ -153,7 +153,7 @@ class IntakeIssueUpdateSerializer(BaseSerializer):
                 ).first()
                 if default_state:
                     issue.state = default_state
-                    issue.save()
+                    issue.save(update_fields=["state", "completed_at", "updated_by", "updated_at"])
         return instance
 
 

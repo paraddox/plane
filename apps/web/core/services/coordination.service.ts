@@ -138,7 +138,7 @@ export class CoordinationService extends APIService {
   async savePolicy(
     workspace: string,
     project: string,
-    input: Omit<TExecutionPolicy, "project">
+    input: Pick<TExecutionPolicy, "enabled" | "default_mode">
   ): Promise<TExecutionPolicy> {
     return (await this.put(this.path(workspace, project) + "policy/", input)).data;
   }

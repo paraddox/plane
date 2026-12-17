@@ -43,6 +43,23 @@ def subscribe(client, prefix, **overrides):
 
 
 @pytest.mark.django_db
+def test_ready_callback_is_cancelled_after_manual_opt_out(execution, callback_network, monkeypatch):
+    from plane.coordination import notifications
+
+    dispatcher, human, project, issue, _, _, _, _, _, prefix = execution
+    subscription = subscribe(dispatcher, prefix, after=0)
+    delivery = AgentEventDelivery.objects.get(subscription_id=subscription.data["id"], event__issue=issue)
+    url = f"/api/workspaces/{project.workspace.slug}/projects/{project.pk}/issues/{issue.pk}/"
+    assert human.patch(url, {"execution_mode": "manual", "expected_revision": 1}, format="json").status_code == 200
+    sender = Mock(return_value=200)
+    monkeypatch.setattr(notifications, "send_callback", sender)
+    notifications.deliver(delivery.pk)
+    delivery.refresh_from_db()
+    assert delivery.status == "cancelled"
+    sender.assert_not_called()
+
+
+@pytest.mark.django_db
 def test_main_and_worker_subscriptions_are_independent_and_task_scoped(execution, callback_network):
     dispatcher, _, project, issue, contract, _, _, _, _, prefix = execution
     main = subscribe(dispatcher, prefix)

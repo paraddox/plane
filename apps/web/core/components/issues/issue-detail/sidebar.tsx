@@ -5,7 +5,6 @@
  */
 
 import { observer } from "mobx-react";
-import { Package } from "lucide-react";
 // i18n
 import { useTranslation } from "@plane/i18n";
 // ui
@@ -49,7 +48,7 @@ import { IssueCycleSelect } from "./cycle-select";
 import { IssueLabel } from "./label";
 import { IssueModuleSelect } from "./module-select";
 import type { TIssueOperations } from "./root";
-import { IssueReleaseSelect } from "./release-select";
+import { IssueTaskProperties } from "./task-properties";
 
 type Props = {
   workspaceSlug: string;
@@ -243,14 +242,12 @@ export const IssueDetailsSidebar = observer(function IssueDetailsSidebar(props: 
               </SidebarPropertyListItem>
             )}
 
-            <SidebarPropertyListItem icon={Package} label="Release">
-              <IssueReleaseSelect
-                workspaceSlug={workspaceSlug}
-                projectId={projectId}
-                issueId={issueId}
-                disabled={!isEditable || !!issue.archived_at}
-              />
-            </SidebarPropertyListItem>
+            <IssueTaskProperties
+              workspaceSlug={workspaceSlug}
+              projectId={projectId}
+              issueId={issueId}
+              disabled={!isEditable || !!issue.archived_at}
+            />
             <SidebarPropertyListItem icon={ParentPropertyIcon} label={t("common.parent")}>
               <IssueParentSelectRoot
                 className="h-7.5 w-full grow"

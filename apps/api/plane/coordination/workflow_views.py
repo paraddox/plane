@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers
@@ -9,6 +10,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from plane.db.models import AgentRun, CoordinationEvent, RunChild, WorkItemContract
+from plane.db.models.codex import AgentChatMessage
 from .contracts import ContractSerializer, is_restricted_guest
 from .execution import RunSerializer
 from .reviews import ReviewDecisionSerializer, ReviewRequirementSerializer
@@ -83,6 +85,7 @@ class MachineEventsEndpoint(MachineCoordinationMixin, EventsEndpoint):
 
 class OverviewSerializer(serializers.Serializer):
     inherited_from = serializers.UUIDField(allow_null=True)
+    has_conversation = serializers.BooleanField()
     contract = ContractSerializer()
     runs = RunSerializer(many=True)
     questions = QuestionSerializer(many=True)
@@ -102,6 +105,7 @@ class OverviewEndpoint(CoordinationEndpoint):
         project = self.project(request)
         contract = (
             WorkItemContract.objects.select_related("issue", "project__workspace")
+            .annotate(has_conversation=Exists(AgentChatMessage.objects.filter(conversation_id=OuterRef("issue_id"))))
             .filter(project=project, issue_id=issue_id, issue__deleted_at__isnull=True)
             .first()
         )
@@ -124,6 +128,7 @@ class OverviewEndpoint(CoordinationEndpoint):
             return Response(
                 {
                     "inherited_from": str(child.contract.issue_id),
+                    "has_conversation": False,
                     "contract": specification,
                     "runs": [],
                     "questions": [],
@@ -138,6 +143,7 @@ class OverviewEndpoint(CoordinationEndpoint):
         return Response(
             {
                 "inherited_from": None,
+                "has_conversation": contract.has_conversation,
                 "contract": ContractSerializer(contract).data,
                 "runs": RunSerializer(runs, many=True).data,
                 "questions": QuestionSerializer(contract.questions.select_related("answer_comment"), many=True).data,

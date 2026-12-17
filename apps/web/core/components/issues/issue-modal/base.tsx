@@ -99,6 +99,7 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
           if (!active || !response) return;
           setDescription(response.description_html || "<p></p>");
           return setTaskIntent({
+            execution_mode: response.execution_mode ?? "inherit",
             requirements: response.requirements ?? "",
             definition_of_done: response.definition_of_done ?? [],
             release_id: response.release_id ?? null,

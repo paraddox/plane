@@ -61,6 +61,8 @@ def request_reviewers(request, project, issue_id, data):
     serializer = ReviewersInputSerializer(data=data)
     serializer.is_valid(raise_exception=True)
     check_revision(contract, serializer.validated_data["expected_revision"])
+    if contract.status == "manual":
+        raise CoordinationConflict("Manual work items do not have a merge workflow.")
     if contract.status in ("merging", "merged", "cancelled"):
         raise CoordinationConflict("Review requirements cannot change after merge has started.")
     users = set(serializer.validated_data["reviewers"])

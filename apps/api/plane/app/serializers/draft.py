@@ -338,6 +338,7 @@ class DraftIssueSerializer(BaseSerializer):
             "type_id",
             "description_html",
             "requirements",
+            "execution_mode",
             "definition_of_done",
             "release_id",
         ]

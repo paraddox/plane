@@ -34,7 +34,7 @@ try {
       { name: fixture.session_name, value: fixture.owner_session, url: web, httpOnly: true, sameSite: "Lax" },
     ]);
     await page.goto(`${web}/${fixture.workspace}/projects/${fixture.project}/issues/${fixture.issue}/`);
-    const panel = page.getByRole("region", { name: "Agent workflow", exact: true });
+    const panel = page.getByRole("region", { name: "Task requirements", exact: true });
     await panel.waitFor();
     assert.deepEqual([...new Set(errors)], [], `${theme} task must hydrate cleanly`);
     assert.equal(await page.locator('a[href="https://github.com/makeplane/plane"]').count(), 0);

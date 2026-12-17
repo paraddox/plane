@@ -5,7 +5,7 @@
  */
 
 import type { TIssuePriorities } from "../issues";
-import type { TAcceptanceCriterion } from "../coordination";
+import type { TAcceptanceCriterion, TExecutionMode, TTaskExecutionMode } from "../coordination";
 import type { TStateGroups } from "../state";
 import type { TIssuePublicComment } from "./activity/issue_comment";
 import type { TIssueAttachment } from "./issue_attachment";
@@ -91,6 +91,8 @@ type IssueRelation = {
 export type TIssue = TBaseIssue & {
   description_html?: string;
   requirements?: string;
+  execution_mode?: TTaskExecutionMode;
+  effective_execution_mode?: TExecutionMode;
   definition_of_done?: TAcceptanceCriterion[];
   release_id?: string | null;
   spec_revision?: number;

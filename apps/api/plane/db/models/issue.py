@@ -25,6 +25,7 @@ from plane.utils.uuid import convert_uuid_to_integer
 from .description import Description
 from plane.db.mixins import ChangeTrackerMixin
 from .state import StateGroup
+from .coordination import TASK_MODE_CHOICES
 
 
 def get_default_properties():
@@ -158,6 +159,7 @@ class Issue(ProjectBaseModel):
     completed_at = models.DateTimeField(null=True)
     archived_at = models.DateField(null=True)
     is_draft = models.BooleanField(default=False)
+    execution_mode = models.CharField(max_length=20, choices=TASK_MODE_CHOICES, default="inherit")
     external_source = models.CharField(max_length=255, null=True, blank=True)
     external_id = models.CharField(max_length=255, blank=True, null=True)
     type = models.ForeignKey(
@@ -206,6 +208,17 @@ class Issue(ProjectBaseModel):
     def spec_revision(self):
         specification = self.task_specification()
         return specification.spec_revision if specification else 1
+
+    @property
+    def effective_execution_mode(self):
+        from .coordination import RunChild
+
+        specification = self.task_specification()
+        if isinstance(specification, RunChild):
+            specification = specification.contract
+        if not specification or specification.status == "manual":
+            return "manual"
+        return "agent"
 
     def save(self, *args, **kwargs):
         if self.state is None:
@@ -301,7 +314,11 @@ class Issue(ProjectBaseModel):
                     from plane.coordination.changes import emit_task_change
 
                     emit_task_change(
-                        self.pk, "task.updated", actor=self.updated_by, payload={"changed_fields": changed}
+                        self.pk,
+                        "task.updated",
+                        actor=self.updated_by,
+                        payload={"changed_fields": changed},
+                        previous_state_id=previous["state_id"] if "state_id" in changed else None,
                     )
 
     def __str__(self):

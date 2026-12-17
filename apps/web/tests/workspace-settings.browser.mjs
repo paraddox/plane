@@ -47,7 +47,12 @@ try {
     `${web}/api/workspaces/${fixture.workspace}/projects/${project}/coordination/policy/`
   );
   assert.equal(policyResponse.status(), 200);
-  assert.deepEqual(Object.keys(await policyResponse.json()).toSorted(), ["enabled", "project"]);
+  assert.deepEqual(Object.keys(await policyResponse.json()).toSorted(), [
+    "agents_configured",
+    "default_mode",
+    "enabled",
+    "project",
+  ]);
   const releases = page.getByRole("region", { name: "Project releases", exact: true });
   await releases.getByRole("heading", { name: "Project Releases", exact: true }).waitFor();
   await releases.getByRole("button", { name: "Create release", exact: true }).waitFor();

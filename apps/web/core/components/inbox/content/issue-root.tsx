@@ -125,15 +125,15 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
           });
         }
       },
-      archive: async (workspaceSlug: string, projectId: string, issueId: string) => {
+      archive: async (slug: string, targetProjectId: string, issueId: string) => {
         try {
-          await archiveIssue(workspaceSlug, projectId, issueId);
+          await archiveIssue(slug, targetProjectId, issueId);
         } catch (error) {
           console.error("Error in archiving issue:", error);
         }
       },
     }),
-    [inboxIssue]
+    [archiveIssue, inboxIssue, projectId, removeIssue, workspaceSlug]
   );
 
   if (!issue) return <></>;
@@ -177,11 +177,10 @@ export const InboxIssueMainContent = observer(function InboxIssueMainContent(pro
             fileAssetType={EFileAssetType.ISSUE_DESCRIPTION}
             initialValue={issue.description_html ?? "<p></p>"}
             key={issue.id}
-            onSubmit={async (value, isMigrationUpdate) => {
+            onSubmit={async (value) => {
               if (!issue.id || !issue.project_id) return;
               await issueOperations.update(workspaceSlug, issue.project_id, issue.id, {
                 description_html: value.description_html,
-                ...(isMigrationUpdate ? { skip_activity: "true" } : {}),
               });
             }}
             projectId={issue.project_id}

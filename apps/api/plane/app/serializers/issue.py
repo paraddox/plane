@@ -803,6 +803,8 @@ class IssueSerializer(TaskFieldsSerializer, DynamicBaseSerializer):
             "requirements",
             "definition_of_done",
             "release_id",
+            "execution_mode",
+            "effective_execution_mode",
             "spec_revision",
             "expected_revision",
         ]

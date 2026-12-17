@@ -22,6 +22,7 @@ from plane.db.models import (
     Issue,
     Module,
     Project,
+    ProjectExecutionPolicy,
     ProjectMember,
     State,
     User,
@@ -97,11 +98,34 @@ def create_intake_item(project, creator, status=IntakeIssueStatus.PENDING):
 
 
 @pytest.mark.django_db
+def test_personal_keys_can_edit_manual_intake_tasks(replay_context, create_user, api_token):
+    project, *_ = replay_context
+    item = create_intake_item(project, create_user)
+    path = f"/api/v1/workspaces/{project.workspace.slug}/projects/{project.pk}/intake-issues/{item.issue_id}/"
+    response = call(
+        IntakeIssueDetailAPIEndpoint,
+        "patch",
+        project,
+        create_user,
+        api_token,
+        path,
+        {"issue": {"name": "Updated manual work item"}},
+        slug=project.workspace.slug,
+        project_id=project.pk,
+        issue_id=item.issue_id,
+    )
+    assert response.status_code == 200
+    item.issue.refresh_from_db()
+    assert item.issue.name == "Updated manual work item"
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("is_creator", [False, True])
 def test_personal_keys_cannot_patch_agent_first_intake_tasks(
     replay_context, create_user, api_token, django_capture_on_commit_callbacks, is_creator
 ):
     project, membership, other, tasks = replay_context
+    ProjectExecutionPolicy.objects.create(project=project, enabled=True, default_mode="agent")
     item = create_intake_item(project, create_user if is_creator else other)
     path = f"/api/v1/workspaces/{project.workspace.slug}/projects/{project.pk}/intake-issues/{item.issue_id}/"
     kwargs = {"slug": project.workspace.slug, "project_id": project.pk, "issue_id": item.issue_id}
@@ -133,6 +157,7 @@ def test_personal_keys_cannot_delete_agent_first_intake_tasks(
     replay_context, create_user, api_token, django_capture_on_commit_callbacks, is_creator, status
 ):
     project, membership, other, tasks = replay_context
+    ProjectExecutionPolicy.objects.create(project=project, enabled=True, default_mode="agent")
     item = create_intake_item(project, create_user if is_creator else other, status)
     path = f"/api/v1/workspaces/{project.workspace.slug}/projects/{project.pk}/intake-issues/{item.issue_id}/"
     kwargs = {"slug": project.workspace.slug, "project_id": project.pk, "issue_id": item.issue_id}
