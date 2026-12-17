@@ -318,6 +318,7 @@ if COORDINATION_WEBHOOK_TIMEOUT <= 0 or COORDINATION_WEBHOOK_RETRY_DELAY <= 0 or
     raise ValueError("Coordination webhook timeouts/retry delays must be positive and retry counts nonnegative.")
 
 FILE_SIZE_LIMIT = int(os.environ.get("FILE_SIZE_LIMIT", 5242880))
+ATTACHMENT_SIZE_LIMIT = int(os.environ.get("ATTACHMENT_SIZE_LIMIT") or FILE_SIZE_LIMIT)
 
 # Unsplash Access key
 UNSPLASH_ACCESS_KEY = os.environ.get("UNSPLASH_ACCESS_KEY")
@@ -411,6 +412,7 @@ ATTACHMENT_MIME_TYPES = [
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "text/plain",
+    "text/html",
     "text/markdown",
     "application/rtf",
     "application/vnd.oasis.opendocument.spreadsheet",

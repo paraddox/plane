@@ -57,7 +57,7 @@ export const IssueAttachmentItemList = observer(function IssueAttachmentItemList
   const { create: createAttachment } = attachmentOperations;
   const { uploadStatus } = attachmentSnapshot;
   // file size
-  const { maxFileSize } = useFileSize();
+  const { maxFileSize } = useFileSize("attachment");
   // derived values
   const issueAttachments = getAttachmentsByIssueId(issueId);
 
@@ -100,7 +100,7 @@ export const IssueAttachmentItemList = observer(function IssueAttachmentItemList
       });
       return;
     },
-    [createAttachment, maxFileSize, workspaceSlug, handleFetchPropertyActivities]
+    [createAttachment, maxFileSize, workspaceSlug, handleFetchPropertyActivities, t]
   );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -112,8 +112,8 @@ export const IssueAttachmentItemList = observer(function IssueAttachmentItemList
 
   return (
     <>
-      {uploadStatus?.map((uploadStatus) => (
-        <IssueAttachmentsUploadItem key={uploadStatus.id} uploadStatus={uploadStatus} />
+      {uploadStatus?.map((upload) => (
+        <IssueAttachmentsUploadItem key={upload.id} uploadStatus={upload} />
       ))}
       {issueAttachments && (
         <>

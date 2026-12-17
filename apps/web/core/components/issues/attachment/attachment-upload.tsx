@@ -25,7 +25,7 @@ export const IssueAttachmentUpload = observer(function IssueAttachmentUpload(pro
   // states
   const [isLoading, setIsLoading] = useState(false);
   // file size
-  const { maxFileSize } = useFileSize();
+  const { maxFileSize } = useFileSize("attachment");
 
   const onDrop = useCallback(
     (acceptedFiles: File[]) => {

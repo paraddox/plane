@@ -1,0 +1,459 @@
+"""Operator-only loader. Import this module only inside a configured Plane API environment."""
+
+import hashlib
+import json
+import mimetypes
+import sys
+import uuid
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+from botocore.exceptions import BotoCoreError, ClientError
+from django.conf import settings
+from django.db import connection, transaction
+from plane.coordination.modes import lock_project_modes
+from plane.db.models import (
+    FileAsset,
+    Issue,
+    IssueAssignee,
+    IssueComment,
+    IssueLabel,
+    IssueLink,
+    IssueRelation,
+    IssueType,
+    Label,
+    Module,
+    ModuleIssue,
+    Project,
+    ProjectExecutionPolicy,
+    ProjectMember,
+    State,
+    WorkspaceMember,
+)
+from plane.db.models.coordination import CoordinationEvent
+from plane.db.models.project import ROLE, ProjectNetwork
+from plane.settings.storage import S3Storage
+from plane.utils.path_validator import sanitize_filename
+from planning import linked_comment
+from source import ImportProblem, digest, require
+
+# The slim API image has no system MIME database for these formats.
+FILE_TYPES = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".7z": "application/x-7z-compressed",
+    ".log": "text/plain",
+}
+
+
+def normal(email):
+    return email.strip().casefold()
+
+
+def check_length(model, field, value, context):
+    limit = model._meta.get_field(field).max_length
+    require(value.strip() and len(value) <= limit, f"{context}: {field} must have 1 to {limit} characters")
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def stamp(obj, row):
+    # auto_now(_add) otherwise records migration day, not the historical event.
+    dates = {k: row[k] for k in ("created_at", "updated_at") if row.get(k)}
+    if dates:
+        type(obj).objects.filter(pk=obj.pk).update(**dates)
+        if isinstance(obj, IssueComment):
+            type(obj.description).objects.filter(pk=obj.description_id).update(**dates)
+
+
+def make(model, project, creator, **fields):
+    obj = model(project=project, workspace=project.workspace, created_by=creator, **fields)
+    obj.save(disable_auto_set_user=True, force_insert=True)
+    return obj
+
+
+def attachment_attrs(asset):
+    name = sanitize_filename(asset["name"])
+    size = asset["file_size"]
+    require(name, f"Invalid filename for {asset['id']}")
+    mime = FILE_TYPES.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    require(
+        0 < size <= settings.ATTACHMENT_SIZE_LIMIT,
+        f"Asset {asset['id']} outside Plane ATTACHMENT_SIZE_LIMIT ({size} bytes)",
+    )
+    require(mime in settings.ATTACHMENT_MIME_TYPES, f"Asset {asset['id']}: Plane does not allow {mime}")
+    return {"name": name, "size": size, "type": mime}
+
+
+class Destination:
+    def __init__(self, plan, workspace, project_id, operator, *, writing=False, verifying=False):
+        self.plan = plan
+        self.source = plan["source"]
+        self.storage = None
+        self.staged = []
+        projects = Project.objects.filter(
+            pk=project_id, workspace__slug=workspace, workspace__deleted_at=None, archived_at=None
+        ).select_related("workspace")
+        if writing:
+            lock_project_modes(project_id)
+            projects = projects.select_for_update(of=("self",))
+        self.project = project = projects.first()
+        require(project, "Target project not found or archived")
+        if plan["board_kind"] != "public":
+            require(
+                project.network == ProjectNetwork.SECRET.value, "Use a private project for private/shareable boards"
+            )
+        require(
+            not ProjectExecutionPolicy.objects.filter(project=project, enabled=True).exists(),
+            "Disable agent execution for the pilot project",
+        )
+        if not verifying:
+            require(not Issue.objects.filter(project=project).exists(), "Project is not empty. Use verify, not apply.")
+            require(
+                not Issue.all_objects.filter(workspace=project.workspace, external_source=self.source).exists(),
+                "This board was already imported in this workspace",
+            )
+        workspace_members = WorkspaceMember.objects.filter(workspace=project.workspace, is_active=True).values(
+            "member_id"
+        )
+        members = ProjectMember.objects.filter(
+            project=project,
+            is_active=True,
+            member_id__in=workspace_members,
+            member__is_active=True,
+            member__is_bot=False,
+            role__gte=ROLE.MEMBER.value,
+        ).select_related("member")
+        self.users = {}
+        self.operator = None
+        for member in members:
+            email = normal(member.member.email)
+            require(email not in self.users, f"Ambiguous project member: {email}")
+            self.users[email] = member.member
+            if email == normal(operator) and member.role == ROLE.ADMIN.value:
+                self.operator = member.member
+        require(self.operator, "Operator must be a human project admin and active workspace member")
+        self.states = {state.name: state for state in State.objects.filter(project=project)}
+        self.default = next((s for s in self.states.values() if s.default), None)
+        self.issue_type = IssueType.objects.filter(
+            workspace=project.workspace, project_issue_types__project=project, is_default=True, is_active=True
+        ).first()
+        self.attrs = {}
+        modules = {name for name in plan["modules"].values() if name}
+        require(not modules or project.module_view, "Enable Modules on this project or set module mappings to null")
+        for name in modules:
+            check_length(Module, "name", name, "Module")
+        names = [tag["name"] for tag in plan["labels"].values()]
+        for name in names:
+            check_length(Label, "name", name, "Label")
+        require(len(names) == len(set(names)), "Duplicate tag names; adjust the mapping")
+        if not verifying:
+            require(not Module.objects.filter(project=project, name__in=modules).exists(), "Module name collision")
+            require(not Label.objects.filter(project=project, name__in=names).exists(), "Label name collision")
+        problems = set()
+        for row in plan["rows"]:
+            try:
+                check_length(Issue, "name", row["name"], f"Item {row['id']}")
+                self.state(row)
+            except ImportProblem as exc:
+                problems.add(str(exc))
+            people = [row["author"], *row["assignees"], *(c["author"] for c in row["comments"])]
+            for email in people:
+                if email is not None and normal(email) not in self.users:
+                    problems.add(f"Not an active project member: {email}. Map the user or explicitly use null")
+            for key in row["files"]:
+                try:
+                    attrs = attachment_attrs(plan["files"][key])
+                    example_path = f"{project.workspace_id}/{uuid.UUID(int=0).hex}-{attrs['name']}"
+                    check_length(FileAsset, "asset", example_path, f"Asset {key}")
+                    self.attrs[key] = attrs
+                except ImportProblem as exc:
+                    problems.add(str(exc))
+        require(not problems, "\n".join(sorted(problems)))
+        self.identity = {
+            "workspace": workspace,
+            "project": str(project.pk),
+            "identifier": project.identifier,
+            "operator": str(self.operator.pk),
+        }
+        self.digest = fingerprint(
+            {
+                "target": self.identity,
+                "plan": plan,
+                "attrs": self.attrs,
+                "users": {key: user.pk for key, user in self.users.items()},
+                "states": {name: [state.pk, state.group, state.default] for name, state in self.states.items()},
+                "type": self.issue_type.pk if self.issue_type else None,
+            }
+        )
+
+    def user(self, email):
+        if email is None:
+            return self.operator
+        return self.users[normal(email)]
+
+    def state(self, row):
+        state = self.states.get(row["state"]) if "state" in row else self.default
+        require(state, f"Missing Plane state {row.get('state', '(default)')}; available: {', '.join(self.states)}")
+        return state
+
+    def check_bytes(self, path, key):
+        if not self.storage:
+            self.storage = S3Storage()
+        response = self.storage.s3_client.get_object(Bucket=self.storage.aws_storage_bucket_name, Key=path)
+        with closing(response["Body"]) as stream:
+            actual = digest(stream)
+        require(actual == self.plan["files"][key]["sha256"], f"Stored attachment {key} has different contents")
+
+    def attach(self, issue, key, folder):
+        if not self.storage:
+            self.storage = S3Storage()
+        attrs = self.attrs[key]
+        path = f"{self.project.workspace_id}/{uuid.uuid4().hex}-{attrs['name']}"
+        self.staged.append(path)
+        with (folder / "files" / key).open("rb") as file:
+            require(self.storage.upload_file(file, path, attrs["type"], extra_args={}), f"Upload failed: {key}")
+        self.check_bytes(path, key)
+        asset = make(
+            FileAsset,
+            self.project,
+            self.operator,
+            issue=issue,
+            asset=path,
+            attributes=attrs,
+            size=attrs["size"],
+            entity_type=FileAsset.EntityTypeContext.ISSUE_ATTACHMENT,
+            is_uploaded=True,
+            external_source=self.source,
+            external_id=key,
+        )
+        stamp(asset, self.plan["files"][key])
+        return asset.asset_url
+
+    def rollback_files(self):
+        for path in self.staged:
+            try:
+                self.storage.s3_client.delete_object(Bucket=self.storage.aws_storage_bucket_name, Key=path)
+            except (ClientError, BotoCoreError, OSError):
+                print(f"Remove staged object manually: {path}", file=sys.stderr)
+
+    def write(self, folder):
+        project = self.project
+        modules = {
+            key: make(Module, project, self.operator, name=name, external_source=self.source, external_id=key)
+            for key, name in reversed(self.plan["modules"].items())
+            if name
+        }
+        labels = {
+            key: make(
+                Label,
+                project,
+                self.operator,
+                name=tag["name"],
+                color=tag["color"],
+                external_source=self.source,
+                external_id=key,
+            )
+            for key, tag in self.plan["labels"].items()
+        }
+        issues = {}
+        for row in self.plan["rows"]:
+            creator = self.user(row["author"])
+            state = self.state(row)
+            issue = make(
+                Issue,
+                project,
+                creator,
+                name=row["name"],
+                description_html=row["html"],
+                state=state,
+                type=self.issue_type,
+                priority=row.get("priority", "none"),
+                parent=issues.get(row["parent"]),
+                start_date=row.get("start_date"),
+                target_date=row.get("target_date"),
+                external_source=self.source,
+                external_id=row["id"],
+                execution_mode="inherit",
+            )
+            issues[row["id"]] = issue
+            stamp(issue, row)
+            if state.group == "completed":
+                # Never report the migration time as the completion time.
+                Issue.objects.filter(pk=issue.pk).update(completed_at=row.get("completed_at"))
+            make(IssueLink, project, self.operator, issue=issue, title="Original Monday item", url=row["url"])
+            if row["group"] in modules:
+                make(ModuleIssue, project, self.operator, issue=issue, module=modules[row["group"]])
+            for email in row["assignees"]:
+                make(IssueAssignee, project, self.operator, issue=issue, assignee=self.user(email))
+            for key in row["labels"]:
+                make(IssueLabel, project, self.operator, issue=issue, label=labels[key])
+            urls = {key: self.attach(issue, key, folder) for key in row["files"]}
+            comments = {}
+            for post in row["comments"]:
+                writer = self.user(post["author"])
+                comment = make(
+                    IssueComment,
+                    project,
+                    writer,
+                    issue=issue,
+                    actor=writer,
+                    comment_html=linked_comment(post, urls),
+                    parent=comments.get(post["parent"]),
+                    external_source=self.source,
+                    external_id=post["id"],
+                )
+                stamp(comment, post)
+                comments[post["id"]] = comment
+        for key, other, kind in self.plan["relations"]:
+            make(
+                IssueRelation,
+                project,
+                self.operator,
+                issue=issues[key],
+                related_issue=issues[other],
+                relation_type=kind,
+            )
+
+    def verify(self, *, uploaded=False):
+        rows = self.plan["rows"]
+        project = self.project
+
+        def records(model):
+            return model.objects.filter(project=project, external_source=self.source)
+
+        def dates(obj, row):
+            return all(
+                not row.get(k) or getattr(obj, k) == datetime.fromisoformat(row[k])
+                for k in ("created_at", "updated_at")
+            )
+
+        def pairs(model, field):
+            result = defaultdict(set)
+            for key, value in model.objects.filter(project=project, issue__external_source=self.source).values_list(
+                "issue__external_id", field
+            ):
+                result[key].add(value)
+            return result
+
+        modules = {key: name for key, name in self.plan["modules"].items() if name}
+        require(dict(records(Module).values_list("external_id", "name")) == modules, "Module mismatch")
+        require(
+            dict(records(Label).values_list("external_id", "name"))
+            == {key: tag["name"] for key, tag in self.plan["labels"].items()},
+            "Label mismatch",
+        )
+        issues = {i.external_id: i for i in records(Issue).select_related("parent", "coordination_contract")}
+        require(len(issues) == len(rows) == records(Issue).count(), "Work item count mismatch")
+        assignments = pairs(IssueAssignee, "assignee_id")
+        tags = pairs(IssueLabel, "label__external_id")
+        groups = pairs(ModuleIssue, "module__external_id")
+        links = pairs(IssueLink, "url")
+        attachments = defaultdict(dict)
+        files = {(row["id"], key) for row in rows for key in row["files"]}
+        for asset in records(FileAsset).select_related("issue", "workspace"):
+            pair = (asset.issue.external_id, asset.external_id)
+            require(
+                pair in files
+                and asset.is_uploaded
+                and not asset.is_deleted
+                and asset.attributes == self.attrs[asset.external_id]
+                and dates(asset, self.plan["files"][asset.external_id]),
+                "Attachment mismatch",
+            )
+            files.remove(pair)
+            attachments[asset.issue.external_id][asset.external_id] = asset.asset_url
+            if not uploaded:
+                self.check_bytes(asset.asset.name, asset.external_id)
+        require(not files, "Missing attachments")
+        comments = {c.external_id: c for c in records(IssueComment).select_related("parent")}
+        require(
+            len(comments) == records(IssueComment).count() == self.plan["report"]["counts"]["comments"],
+            "Comment count mismatch",
+        )
+        for row in rows:
+            key = row["id"]
+            issue = issues.get(key)
+            state = self.state(row)
+            completion = row.get("completed_at") if state.group == "completed" else None
+            require(
+                issue
+                and issue.name == row["name"]
+                and issue.state_id == state.pk
+                and issue.completed_at == (datetime.fromisoformat(completion) if completion else None)
+                and issue.description_html == row["html"]
+                and issue.created_by_id == self.user(row["author"]).pk
+                and issue.priority == row.get("priority", "none")
+                and dates(issue, row)
+                and (issue.parent.external_id if issue.parent else None) == row["parent"]
+                and (issue.start_date.isoformat() if issue.start_date else None) == row.get("start_date")
+                and (issue.target_date.isoformat() if issue.target_date else None) == row.get("target_date"),
+                f"Work item mismatch: {key}",
+            )
+            contract = getattr(issue, "coordination_contract", None)
+            require(
+                issue.execution_mode == "inherit"
+                and contract
+                and contract.status == "manual"
+                and contract.owner_id == issue.created_by_id,
+                f"Unexpected agent mode or owner on {key}",
+            )
+            require(
+                assignments[key] == {self.user(email).pk for email in row["assignees"]}
+                and tags[key] == set(row["labels"])
+                and links[key] == {row["url"]}
+                and groups[key] == ({row["group"]} if row["group"] in modules else set()),
+                f"Metadata mismatch: {key}",
+            )
+            for post in row["comments"]:
+                comment = comments.get(post["id"])
+                require(
+                    comment
+                    and comment.issue_id == issue.pk
+                    and comment.comment_html == linked_comment(post, attachments[key])
+                    and comment.actor_id == self.user(post["author"]).pk
+                    and dates(comment, post)
+                    and (comment.parent.external_id if comment.parent else None) == post["parent"],
+                    f"Comment mismatch: {post['id']}",
+                )
+        actual = IssueRelation.objects.filter(project=project, issue__external_source=self.source).values_list(
+            "issue__external_id", "related_issue__external_id", "relation_type"
+        )
+        require(sorted(actual) == self.plan["relations"], "Relationship mismatch")
+        require(
+            not CoordinationEvent.objects.filter(project=project, issue__external_source=self.source).exists(),
+            "Unexpected coordination events",
+        )
+
+
+def run(args, plan):
+    require(not plan["report"]["blockers"], "Fix the blockers reported by plan before targeting Plane")
+    require(not settings.DATABASE_ROUTERS, "Disable read replicas for the one-shot process (ENABLE_READ_REPLICA=0)")
+    writing = args.command == "apply"
+    verifying = args.command == "verify"
+    with transaction.atomic(durable=True):
+        if not writing:
+            with connection.cursor() as cursor:
+                cursor.execute("SET TRANSACTION READ ONLY")
+        target = Destination(plan, args.workspace, args.project, args.operator, writing=writing, verifying=verifying)
+        result = {"target": target.identity, "report": plan["report"]}
+        if writing:
+            require(target.digest == args.confirm, "Plan or target changed. Run check again and review its digest")
+            try:
+                target.write(args.folder)
+                target.verify(uploaded=True)
+            except BaseException:
+                # The transaction has not reached COMMIT. Never remove blobs after an uncertain commit.
+                target.rollback_files()
+                raise
+            result["status"] = "imported"
+        elif verifying:
+            target.verify()
+            result["status"] = "verified"
+        else:
+            result.update(status="ready", confirm=target.digest)
+    return result

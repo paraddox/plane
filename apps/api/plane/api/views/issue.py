@@ -83,6 +83,7 @@ from plane.db.models import (
     Workspace,
 )
 from plane.settings.storage import S3Storage
+from plane.utils.attachments import validate_attachment_size
 from plane.utils.path_validator import sanitize_filename
 from plane.bgtasks.storage_metadata_task import get_asset_object_metadata
 from .base import BaseAPIView
@@ -1953,7 +1954,7 @@ class IssueAttachmentListCreateAPIEndpoint(BaseAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        size_limit = min(size, settings.FILE_SIZE_LIMIT)
+        size_limit = validate_attachment_size(size)
 
         if not type or type not in settings.ATTACHMENT_MIME_TYPES:
             return Response(
@@ -2106,7 +2107,9 @@ class IssueAttachmentDetailAPIEndpoint(BaseAPIView):
         upload_data = None
         if not asset.is_uploaded:
             upload_data = S3Storage(request=request).generate_presigned_post(
-                object_name=asset.asset.name, file_type=asset.attributes["type"], file_size=int(asset.size)
+                object_name=asset.asset.name,
+                file_type=asset.attributes["type"],
+                file_size=validate_attachment_size(asset.size),
             )
         return Response({"asset_id": str(asset.pk), "is_uploaded": asset.is_uploaded, "upload_data": upload_data})
 

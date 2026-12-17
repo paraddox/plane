@@ -13,11 +13,10 @@ type TReturnProps = {
   maxFileSize: number;
 };
 
-export const useFileSize = (): TReturnProps => {
+export const useFileSize = (kind: "file" | "attachment" = "file"): TReturnProps => {
   // store hooks
   const { config } = useInstance();
 
-  return {
-    maxFileSize: config?.file_size_limit ?? MAX_FILE_SIZE,
-  };
+  const defaultLimit = config?.file_size_limit ?? MAX_FILE_SIZE;
+  return { maxFileSize: kind === "attachment" ? (config?.attachment_size_limit ?? defaultLimit) : defaultLimit };
 };

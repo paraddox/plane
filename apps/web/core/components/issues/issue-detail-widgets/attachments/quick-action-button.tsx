@@ -35,7 +35,7 @@ export const IssueAttachmentActionButton = observer(function IssueAttachmentActi
   // store hooks
   const { setLastWidgetAction, fetchActivities } = useIssueDetail(issueServiceType);
   // file size
-  const { maxFileSize } = useFileSize();
+  const { maxFileSize } = useFileSize("attachment");
   // operations
   const { operations: attachmentOperations } = useAttachmentOperations(
     workspaceSlug,
@@ -87,22 +87,27 @@ export const IssueAttachmentActionButton = observer(function IssueAttachmentActi
     [attachmentOperations, maxFileSize, workspaceSlug, handleFetchPropertyActivities, setLastWidgetAction]
   );
 
-  const { getRootProps, getInputProps } = useDropzone({
+  const { getRootProps, getInputProps, open } = useDropzone({
     onDrop,
     maxSize: maxFileSize,
     multiple: false,
+    noClick: true,
+    noKeyboard: true,
     disabled: isLoading || disabled,
   });
 
   return (
-    <div
-      onClick={(e) => {
-        // TODO: Remove extra div and move event propagation to button
-        e.stopPropagation();
-      }}
-    >
-      <button {...getRootProps()} type="button" disabled={disabled}>
-        <input {...getInputProps()} />
+    <div {...getRootProps()}>
+      <input {...getInputProps()} />
+      <button
+        type="button"
+        aria-label="Add attachment"
+        disabled={isLoading || disabled}
+        onClick={(event) => {
+          event.stopPropagation();
+          open();
+        }}
+      >
         {customButton ? customButton : <PlusIcon className="h-4 w-4" />}
       </button>
     </div>
