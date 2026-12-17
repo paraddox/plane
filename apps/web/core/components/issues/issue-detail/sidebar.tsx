@@ -247,7 +247,6 @@ export const IssueDetailsSidebar = observer(function IssueDetailsSidebar(props: 
               projectId={projectId}
               issueId={issueId}
               disabled={!isEditable || !!issue.archived_at}
-              closed={stateDetails?.group === "completed" || stateDetails?.group === "cancelled"}
             />
             <SidebarPropertyListItem icon={ParentPropertyIcon} label={t("common.parent")}>
               <IssueParentSelectRoot

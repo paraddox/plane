@@ -77,9 +77,28 @@ async function switchMode(item, mode, expected) {
   await expectMode(mode, expected === "agent");
 }
 
+async function checkMemberAccess(item) {
+  const memberContext = await browser.newContext();
+  try {
+    await memberContext.addCookies([
+      { name: fixture.session_name, value: fixture.reviewer_session, url: web, httpOnly: true, sameSite: "Lax" },
+    ]);
+    const member = await memberContext.newPage();
+    member.on("pageerror", (error) => errors.push(error.message));
+    await member.goto(list + item.id + "/");
+    const mode = member.getByLabel("Execution mode", { exact: true });
+    await member.getByLabel("Requirements", { exact: true }).and(member.locator("textarea:enabled")).waitFor();
+    await mode.getByRole("option", { name: "Default: Manual" }).waitFor({ state: "attached" });
+    assert.ok(await mode.isDisabled());
+  } finally {
+    await memberContext.close();
+  }
+}
+
 try {
   await setDefault("Manual");
   const inherited = await create("Inherited work " + Date.now(), "inherit", "manual");
+  await checkMemberAccess(inherited);
   const pinned = await create("Pinned work " + Date.now(), "manual", "manual");
   await page.goto(list);
   await page.getByText(inherited.name, { exact: true }).click();

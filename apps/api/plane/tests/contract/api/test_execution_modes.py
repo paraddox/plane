@@ -13,13 +13,19 @@ from plane.db.models import (
     Project,
     ProjectMember,
     ProjectRelease,
+    RunTarget,
     State,
     User,
     WorkItemContract,
     WorkspaceMember,
 )
 from .test_coordination_contracts import coordination as coordination
-from .test_coordination_execution import claim, execution as execution, worker_client
+from .test_coordination_execution import (
+    claim,
+    execution as execution,
+    execution_child as execution_child,
+    worker_client,
+)
 from .test_coordination_handoff import handoff, refresh
 
 
@@ -341,3 +347,55 @@ def test_reopening_edited_cancelled_task_queues_current_revision_once(execution,
     issue.refresh_from_db()
     assert issue.coordination_contract.status == "ready"
     assert new_ready.get().spec_revision == issue.spec_revision
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_round_trip_keeps_required_children_and_blocking_questions(execution, execution_child, override):
+    _, human, project, issue, _, *_, prefix = execution
+    worker, _, child = execution_child
+    asked = worker.post(
+        prefix + f"work-items/{issue.pk}/questions/", {"text": "Which layout?", "blocking": True}, format="json"
+    )
+    assert asked.status_code == 201, asked.data
+    if override:
+        assert change(human, issue, "manual").status_code == 200
+    else:
+        policy(execution, "manual")
+    issue.refresh_from_db()
+    edited = human.patch(
+        tasks(project) + f"{issue.pk}/",
+        {"expected_revision": issue.spec_revision, "requirements": "Keep the layout accessible"},
+        format="json",
+    )
+    assert edited.status_code == 200, edited.data
+    issue.refresh_from_db()
+    if override:
+        assert change(human, issue, "inherit").status_code == 200
+    else:
+        policy(execution, "agent")
+    run = AgentRun.objects.get(pk=claim(execution))
+    assert RunTarget.objects.filter(run=run, issue=child).exists()
+    assert run.contract.children.filter(issue=child, required=True, spec_revision=run.spec_revision).exists()
+    assert run.contract.questions.get(pk=asked.data["id"]).spec_revision == run.spec_revision
+    assert run.contract.status == "awaiting_input"
+
+
+def test_child_reports_its_parents_manual_mode(execution, execution_child):
+    _, human, _, issue, *_ = execution
+    _, _, child = execution_child
+    assert child.effective_execution_mode == "agent"
+    assert change(human, issue, "manual").status_code == 200
+    child.refresh_from_db()
+    assert child.effective_execution_mode == "manual"
+
+
+def test_personal_upsert_can_repeat_an_explicit_manual_choice(manual, api_key_client):
+    _, project, *_ = manual
+    url = f"/api/v1/workspaces/{project.workspace.slug}/projects/{project.pk}/work-items/upsert/"
+    data = {"external_id": "sync", "external_source": "sync", "name": "Task", "execution_mode": "manual"}
+    assert api_key_client.put(url, data, format="json").status_code == 201
+    updated = api_key_client.put(url, {**data, "name": "Edited"}, format="json")
+    assert updated.status_code == 200, updated.data
+    assert updated.data["execution_mode"] == "manual" and updated.data["name"] == "Edited"
+    denied = api_key_client.put(url, {**data, "execution_mode": "inherit"}, format="json")
+    assert denied.status_code == 403

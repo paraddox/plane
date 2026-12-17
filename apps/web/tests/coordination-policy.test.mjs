@@ -85,3 +85,42 @@ test("changing the creation project preserves execution overrides, not the previ
     assert.equal(resetData.project_id, "new");
   }
 });
+
+test("execution controls require an open, independent task and an owner or project admin", () => {
+  const permissions = readFileSync(new URL("../core/hooks/store/use-task-permissions.ts", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(permissions, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  const module = {};
+  const issue = { created_by: "owner", assignee_ids: ["assignee"], state_id: "state" };
+  const state = { group: "started" };
+  const data = { contract: { status: "manual" }, inherited_from: null };
+  let actor = "member";
+  const imports = {
+    "@plane/constants": {
+      EUserPermissions: { ADMIN: "admin", MEMBER: "member" },
+      EUserPermissionsLevel: { PROJECT: "project" },
+    },
+    "./user": {
+      useUser: () => ({ data: { id: actor } }),
+      useUserPermissions: () => ({
+        allowPermissions: (roles) => roles.includes(actor === "admin" ? "admin" : "member"),
+      }),
+    },
+    "./use-project-state": { useProjectState: () => ({ getStateById: () => state }) },
+    "./use-issue-detail": { useIssueDetail: () => ({ issue: { getIssueById: () => issue } }) },
+    "@/hooks/use-task-overview": { useTaskOverview: () => ({ data }) },
+  };
+  runInNewContext(compiled.outputText, { exports: module, require: (name) => imports[name] ?? require(name) });
+  const permissionsForTask = () => module.useTaskPermissions("workspace", "project", "task");
+  assert.equal(permissionsForTask().canEditIntent, true);
+  assert.equal(permissionsForTask().canChangeMode, false);
+  for (actor of ["owner", "assignee", "admin"]) assert.equal(permissionsForTask().canChangeMode, true);
+  for (state.group of ["completed", "cancelled"]) assert.equal(permissionsForTask().canChangeMode, false);
+  state.group = "started";
+  data.inherited_from = "parent";
+  assert.equal(permissionsForTask().canChangeMode, false);
+  data.inherited_from = null;
+  for (data.contract.status of ["merging", "merged"]) assert.equal(permissionsForTask().canChangeMode, false);
+  data.contract.status = "ready";
+  issue.archived_at = "2026-01-01";
+  assert.equal(permissionsForTask().canChangeMode, false);
+});

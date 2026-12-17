@@ -12,16 +12,15 @@ import { CoordinationService } from "@/services/coordination.service";
 import { useTaskWriteState } from "@/hooks/use-task-write-state";
 
 const service = new CoordinationService();
-type Props = { workspaceSlug: string; projectId: string; issueId: string; disabled: boolean; closed: boolean };
+type Props = { workspaceSlug: string; projectId: string; issueId: string; disabled: boolean };
 
 export const IssueTaskProperties = observer(function IssueTaskProperties({
   workspaceSlug,
   projectId,
   issueId,
   disabled,
-  closed,
 }: Props) {
-  const { canAdmin, canEditIntent, isOwner } = useTaskPermissions(workspaceSlug, projectId, issueId);
+  const { canChangeMode, canEditIntent } = useTaskPermissions(workspaceSlug, projectId, issueId);
   const writeState = useTaskWriteState(workspaceSlug, projectId, issueId);
   const { data, mutate } = useTaskOverview(workspaceSlug, projectId, issueId);
   const [busy, setBusy] = useState(false);
@@ -66,7 +65,7 @@ export const IssueTaskProperties = observer(function IssueTaskProperties({
             value={contract?.execution_mode}
             effectiveMode={contract?.status === "manual" ? "manual" : "agent"}
             onChange={(execution_mode) => void change({ execution_mode })}
-            disabled={readOnly || closed || !(isOwner || canAdmin)}
+            disabled={readOnly || !canChangeMode}
           />
         )}
       </SidebarPropertyListItem>

@@ -211,8 +211,12 @@ class Issue(ProjectBaseModel):
 
     @property
     def effective_execution_mode(self):
+        from .coordination import RunChild
+
         specification = self.task_specification()
-        if not specification or getattr(specification, "status", None) == "manual":
+        if isinstance(specification, RunChild):
+            specification = specification.contract
+        if not specification or specification.status == "manual":
             return "manual"
         return "agent"
 

@@ -208,7 +208,7 @@ class IssueViewSet(BaseViewSet):
             workspace__slug=self.kwargs.get("slug"),
         ).distinct()
 
-        return issues.select_related("coordination_contract", "agent_child")
+        return issues.select_related("coordination_contract", "agent_child__contract")
 
     def apply_annotations(self, issues):
         issues = (

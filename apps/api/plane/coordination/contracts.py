@@ -244,6 +244,17 @@ def locked_contract(project, issue_id):
     return get_object_or_404(WorkItemContract.objects.select_for_update(), issue_id=issue_id, project=project)
 
 
+def advance_revision(contract):
+    # Unfinished scope belongs to the task, but approval belongs to a specific revision.
+    previous = contract.spec_revision
+    contract.spec_revision += 1
+    clear_advance_authorization(contract)
+    contract.questions.filter(spec_revision=previous, resolved_at__isnull=True).update(
+        spec_revision=contract.spec_revision
+    )
+    contract.children.filter(spec_revision=previous).update(spec_revision=contract.spec_revision)
+
+
 def switch_execution(request, contract, status):
     """Caller holds issue and contract locks. A run never survives an opt-out."""
     from .execution import cancel_execution
@@ -255,9 +266,8 @@ def switch_execution(request, contract, status):
     if status == "manual":
         for run in contract.runs.filter(status__in=["active", "merging"]):
             cancel_execution(request, contract.project, run.pk)
-    clear_advance_authorization(contract)
+    advance_revision(contract)
     contract.status = status
-    contract.spec_revision += 1
     contract.save()
     if status == "ready":
         emit_ready(contract, request.user, contract.issue)
@@ -292,8 +302,7 @@ def edit_contract(request, issue, contract, data, *, material_change=False, mode
                 return contract, False
         if not changed:
             return contract, False
-        contract.spec_revision += 1
-        clear_advance_authorization(contract)
+        advance_revision(contract)
         if contract.status == "manual":
             contract.save()
             return contract, False
@@ -303,13 +312,6 @@ def edit_contract(request, issue, contract, data, *, material_change=False, mode
             if run.handed_off_at:
                 contract.status = WorkItemContract.Status.IN_PROGRESS
                 run.credentials.filter(purpose="execution").update(is_active=False)
-                # Existing human questions and required child scope remain gates.
-                contract.questions.filter(spec_revision=contract.spec_revision - 1, resolved_at__isnull=True).update(
-                    spec_revision=contract.spec_revision
-                )
-                contract.children.filter(spec_revision=contract.spec_revision - 1).update(
-                    spec_revision=contract.spec_revision
-                )
                 if contract.questions.filter(
                     spec_revision=contract.spec_revision, blocking=True, resolved_at__isnull=True
                 ).exists():

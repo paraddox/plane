@@ -32,6 +32,7 @@ import { TaskExecutionSelect } from "@/components/coordination/task-execution-se
 // hooks
 import { useProjectEstimates } from "@/hooks/store/estimates";
 import { useProject } from "@/hooks/store/use-project";
+import { useTaskPermissions } from "@/hooks/store/use-task-permissions";
 import { useUserPermissions } from "@/hooks/store/user";
 import { usePlatformOS } from "@/hooks/use-platform-os";
 // plane web components
@@ -73,6 +74,8 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
   const { getProjectById } = useProject();
   const { isMobile } = usePlatformOS();
   const { allowPermissions } = useUserPermissions();
+  const existingId = !isDraft ? id : undefined;
+  const { canChangeMode } = useTaskPermissions(workspaceSlug, projectId ?? "", existingId);
   // derived values
   const projectDetails = getProjectById(projectId);
 
@@ -99,6 +102,7 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
                 workspaceSlug={workspaceSlug}
                 projectId={projectId}
                 value={value}
+                disabled={!!existingId && !canChangeMode}
                 onChange={(mode) => {
                   onChange(mode);
                   handleFormChange();

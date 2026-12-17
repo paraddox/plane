@@ -8,7 +8,7 @@ from crum import get_current_request
 from django.db import transaction
 from rest_framework import serializers
 
-from plane.db.models import Issue, ProjectMember, ProjectRelease, User, WorkItemContract, WorkspaceMember
+from plane.db.models import APIToken, Issue, ProjectMember, ProjectRelease, User, WorkItemContract, WorkspaceMember
 from plane.db.models.coordination import TASK_MODE_CHOICES
 from .contracts import (
     CoordinationConflict,
@@ -88,8 +88,8 @@ class TaskFieldsSerializer(TaskIntentSerializer):
         if creating and values.get("execution_mode") == "agent":
             require_human(request)
         if not creating:
-            if "execution_mode" in values:
-                require_human(request)
+            # Personal-key writes already hold issue locks. They may echo, but not change, the mode.
+            if "execution_mode" in values and not isinstance(getattr(request, "auth", None), APIToken):
                 lock_project_modes(self.instance.project_id)
             self.instance = Issue.objects.select_for_update().get(pk=self.instance.pk)
             contract = WorkItemContract.objects.select_for_update().filter(issue=self.instance).first()
