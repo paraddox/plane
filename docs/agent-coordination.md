@@ -26,8 +26,8 @@ in both modes.
 - Owners and project admins can select **Execution** at creation or in the
   full or preview properties. Choose **Default** to resume following the project.
   Closed and archived items are not queued. Intake items wait for acceptance.
-  Reopened inherited tasks use the
-  current default. Agent-created child scopes are managed by their parent run.
+  Reopened inherited tasks use the current default. Agent-created child scopes
+  are managed by their parent run.
 - Switching an active task to Manual stops its run, revokes its worker credentials
   and clears advance merge authorization. Chat history remains read-only.
   Unresolved questions and required subtasks carry over if the task returns to Agent.
@@ -431,8 +431,9 @@ This creates synthetic accounts, two projects, and a fresh task. It writes priva
 files, never prints raw credentials, and resets the synthetic owner's password;
 previous fixture sessions become invalid. Start the web app at `127.0.0.1:3000`
 with `VITE_API_BASE_URL=http://127.0.0.1:8000` and the API at `127.0.0.1:8000`.
-On a fresh fixture, run the mode regression first. It changes the project default
-in both directions and leaves it on Manual, stopping any inherited runs.
+From the repository root with Playwright available, run the mode regression
+on a fresh fixture first. It changes the project default in both directions
+and leaves it on Manual, stopping any inherited runs.
 
 ```sh
 COORDINATION_FIXTURE=/private/tmp/plane-coordination-fixture.json \
@@ -441,7 +442,7 @@ COORDINATION_BROWSER_OUTPUT=/private/tmp/plane-execution-modes-browser \
 ```
 
 For the full Agent workflow, configure a local S3-compatible endpoint and
-`uploads` bucket for artifact checks. From the repository root with Playwright available:
+`uploads` bucket for artifact checks:
 
 ```sh
 COORDINATION_FIXTURE=/private/tmp/plane-coordination-fixture.json \
