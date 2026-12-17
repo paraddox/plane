@@ -41,7 +41,9 @@ The snapshot reads the board, not the whole account. It includes completed tasks
 on the board. It enumerates IDs before retrieving details, collects classic and nested subitems,
 then downloads asset bytes to `files/<id>`. An API error with partial data stops capture. When
 Monday requests a rate-limit delay the tool waits that long. If file download stops, repeat
-`snapshot` with the same account, board and directory to resume from `pending.json`.
+`snapshot` with the same account, board and directory to resume from `pending.json`. Completed
+files are checked against their saved hashes before reuse. If a file is damaged, move that
+file out of the staging directory and resume to download it again.
 The tool checks the board again after downloading files. If it changed during the transfer,
 it refreshes the item and comment metadata and reuses bytes only for an identical file
 inventory. If that inventory changed, the board changed during metadata collection, or a
@@ -133,7 +135,8 @@ plane_import check
 
 `check` uses a read-only database transaction. Review the destination identity, permissions,
 file limits and report. It doesn't test storage writes. Resolve blockers and run it again.
-The digest binds the converted plan, asset hashes, project, membership and states. **Only
+The digest binds the converted plan, asset hashes, project identity and visibility, membership
+and states. Concurrent loads of the same board into one workspace are refused. **Only
 `apply` writes**. Use the reviewed digest manually, never pipe it automatically.
 
 ```sh

@@ -5,7 +5,6 @@
  */
 
 import React from "react";
-import { Paperclip } from "lucide-react";
 import { useTranslation } from "@plane/i18n";
 import { LinkIcon, ViewsIcon, RelationPropertyIcon } from "@plane/propel/icons";
 // plane imports
@@ -81,13 +80,7 @@ export function IssueDetailWidgetActionButtons(props: Props) {
           workspaceSlug={workspaceSlug}
           projectId={projectId}
           issueId={issueId}
-          customButton={
-            <IssueDetailWidgetButton
-              title={t("common.attach")}
-              icon={<Paperclip className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2} />}
-              disabled={disabled}
-            />
-          }
+          showLabel
           disabled={disabled}
           issueServiceType={issueServiceType}
         />

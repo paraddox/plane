@@ -18,7 +18,6 @@ from drf_spectacular.utils import OpenApiExample, OpenApiRequest
 from plane.utils.tasks import delay_on_commit
 from plane.bgtasks.storage_metadata_task import get_asset_object_metadata
 from plane.settings.storage import S3Storage
-from plane.utils.attachments import validate_attachment_size
 from plane.utils.path_validator import sanitize_filename
 from plane.db.models import FileAsset, User, Workspace
 from plane.api.views.base import BaseAPIView
@@ -440,7 +439,7 @@ class GenericAssetEndpoint(BaseAPIView):
                 )
 
             # Generate presigned URL for GET
-            storage = S3Storage(request=request)
+            storage = S3Storage(request=request, is_server=True)
             presigned_url = storage.generate_presigned_url(
                 object_name=asset.asset.name, filename=asset.attributes.get("name")
             )
@@ -503,7 +502,7 @@ class GenericAssetEndpoint(BaseAPIView):
         """
         name = sanitize_filename(request.data.get("name"))
         type = request.data.get("type")
-        size = request.data.get("size", settings.ATTACHMENT_SIZE_LIMIT)
+        size = int(request.data.get("size", settings.FILE_SIZE_LIMIT))
         project_id = request.data.get("project_id")
         external_id = request.data.get("external_id")
         external_source = request.data.get("external_source")
@@ -515,7 +514,8 @@ class GenericAssetEndpoint(BaseAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        size_limit = validate_attachment_size(size)
+        # Check if the file size is within the limit
+        size_limit = min(size, settings.FILE_SIZE_LIMIT)
 
         # Check if the file type is allowed
         if not type or type not in settings.ATTACHMENT_MIME_TYPES:
@@ -563,7 +563,7 @@ class GenericAssetEndpoint(BaseAPIView):
         )
 
         # Get the presigned URL
-        storage = S3Storage(request=request)
+        storage = S3Storage(request=request, is_server=True)
         presigned_url = storage.generate_presigned_post(object_name=asset_key, file_type=type, file_size=size_limit)
 
         return Response(

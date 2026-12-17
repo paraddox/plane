@@ -412,7 +412,6 @@ ATTACHMENT_MIME_TYPES = [
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "text/plain",
-    "text/html",
     "text/markdown",
     "application/rtf",
     "application/vnd.oasis.opendocument.spreadsheet",
@@ -484,6 +483,7 @@ ATTACHMENT_MIME_TYPES = [
     # Markdown
     "text/markdown",
 ]
+WORK_ITEM_ATTACHMENT_MIME_TYPES = [*ATTACHMENT_MIME_TYPES, "text/html"]
 
 # Seed directory path
 SEED_DIR = os.path.join(BASE_DIR, "seeds")

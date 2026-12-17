@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import destination
+from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from migrate import parser
 from plane.db.models import (
@@ -167,6 +168,41 @@ class PlaneImportTests(TransactionTestCase):
         with self.assertRaisesRegex(ImportProblem, "Disable agent"):
             self.invoke("apply", "--confirm", proof["confirm"])
         self.assertFalse(Issue.objects.exists())
+
+    def test_change_in_audience_invalidates_confirmation(self):
+        self.plan["board_kind"] = "public"
+        proof = self.invoke("check")
+        Project.objects.filter(pk=self.project.pk).update(network=ProjectNetwork.PUBLIC.value)
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("apply", "--confirm", proof["confirm"])
+        self.assertFalse(Issue.objects.exists())
+        self.assertFalse(self.storage.objects)
+
+    def test_concurrent_apply_of_same_board_is_refused_before_upload(self):
+        proof = self.invoke("check")
+        other = connection.copy()
+        self.addCleanup(other.close)
+        other.set_autocommit(False)
+        self.addCleanup(other.rollback)
+        with other.cursor() as cursor:
+            destination.lock_board(cursor, self.project.workspace_id, self.plan["source"])
+        with self.assertRaisesRegex(ImportProblem, "already being imported"):
+            self.invoke("apply", "--confirm", proof["confirm"])
+        self.assertFalse(Issue.objects.exists())
+        self.assertFalse(self.storage.objects)
+
+    def test_verify_checks_attachment_metadata_and_displayed_comment(self):
+        proof = self.invoke("check")
+        self.invoke("apply", "--confirm", proof["confirm"])
+        asset = FileAsset.objects.get()
+        FileAsset.objects.filter(pk=asset.pk).update(size=0)
+        with self.assertRaisesRegex(ImportProblem, "Attachment mismatch"):
+            self.invoke("verify")
+        FileAsset.objects.filter(pk=asset.pk).update(size=asset.size)
+        reply = IssueComment.objects.get(external_id="402")
+        type(reply.description).objects.filter(pk=reply.description_id).update(description_html="<p>Changed</p>")
+        with self.assertRaisesRegex(ImportProblem, "Comment mismatch"):
+            self.invoke("verify")
 
     def test_unmapped_people_and_overexposure_are_blocked(self):
         ProjectMember.objects.filter(project=self.project, member__email="writer@example.org").update(is_active=False)

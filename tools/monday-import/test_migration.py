@@ -251,6 +251,23 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportProblem, "Damaged asset"):
             load_plan(self.folder)
 
+    def test_resume_checks_completed_downloads_before_sealing(self):
+        def interrupted(query, **args):
+            if query == queries.BOARD and (self.folder / "files" / "900").exists():
+                raise OSError("offline")
+            return fetch(query, **args)
+
+        with self.assertRaises(OSError):
+            snapshot(self.folder, "42", interrupted, transfer)
+        path = self.folder / "files" / "900"
+        path.write_bytes(b"x" * len(CONTENTS))
+        with self.assertRaisesRegex(ImportProblem, "Damaged asset 900"):
+            snapshot(self.folder, "42", fetch, transfer)
+        self.assertFalse((self.folder / "snapshot.json").exists())
+        path.write_bytes(CONTENTS)
+        snapshot(self.folder, "42", fetch, lambda *_: self.fail("Repeated a completed download"))
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_edit_during_download_refreshes_content_without_repeating_transfer(self):
         downloads = []
 

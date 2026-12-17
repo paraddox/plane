@@ -61,6 +61,12 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
+def lock_board(cursor, workspace_id, source):
+    # Project locks alone don't prevent loading one board into two empty projects.
+    cursor.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", [f"{workspace_id}:{source}"])
+    require(cursor.fetchone()[0], "This board is already being imported in this workspace")
+
+
 def stamp(obj, row):
     # auto_now(_add) otherwise records migration day, not the historical event.
     dates = {k: row[k] for k in ("created_at", "updated_at") if row.get(k)}
@@ -85,7 +91,7 @@ def attachment_attrs(asset):
         0 < size <= settings.ATTACHMENT_SIZE_LIMIT,
         f"Asset {asset['id']} outside Plane ATTACHMENT_SIZE_LIMIT ({size} bytes)",
     )
-    require(mime in settings.ATTACHMENT_MIME_TYPES, f"Asset {asset['id']}: Plane does not allow {mime}")
+    require(mime in settings.WORK_ITEM_ATTACHMENT_MIME_TYPES, f"Asset {asset['id']}: Plane does not allow {mime}")
     return {"name": name, "size": size, "type": mime}
 
 
@@ -103,6 +109,9 @@ class Destination:
             projects = projects.select_for_update(of=("self",))
         self.project = project = projects.first()
         require(project, "Target project not found or archived")
+        if writing:
+            with connection.cursor() as cursor:
+                lock_board(cursor, project.workspace_id, self.source)
         if plan["board_kind"] != "public":
             require(
                 project.network == ProjectNetwork.SECRET.value, "Use a private project for private/shareable boards"
@@ -126,11 +135,14 @@ class Destination:
             member_id__in=workspace_members,
             member__is_active=True,
             member__is_bot=False,
-            role__gte=ROLE.MEMBER.value,
         ).select_related("member")
         self.users = {}
         self.operator = None
+        roles = {}
         for member in members:
+            roles[str(member.member_id)] = member.role
+            if member.role < ROLE.MEMBER.value:
+                continue
             email = normal(member.member.email)
             require(email not in self.users, f"Ambiguous project member: {email}")
             self.users[email] = member.member
@@ -176,7 +188,10 @@ class Destination:
         require(not problems, "\n".join(sorted(problems)))
         self.identity = {
             "workspace": workspace,
+            "workspace_id": str(project.workspace_id),
             "project": str(project.pk),
+            "name": project.name,
+            "visibility": ProjectNetwork(project.network).name.lower(),
             "identifier": project.identifier,
             "operator": str(self.operator.pk),
         }
@@ -186,6 +201,7 @@ class Destination:
                 "plan": plan,
                 "attrs": self.attrs,
                 "users": {key: user.pk for key, user in self.users.items()},
+                "roles": roles,
                 "states": {name: [state.pk, state.group, state.default] for name, state in self.states.items()},
                 "type": self.issue_type.pk if self.issue_type else None,
             }
@@ -356,9 +372,13 @@ class Destination:
         attachments = defaultdict(dict)
         files = {(row["id"], key) for row in rows for key in row["files"]}
         for asset in records(FileAsset).select_related("issue", "workspace"):
+            require(asset.issue_id, "Attachment missing work item")
             pair = (asset.issue.external_id, asset.external_id)
             require(
                 pair in files
+                and asset.issue_id == issues[pair[0]].pk
+                and asset.entity_type == FileAsset.EntityTypeContext.ISSUE_ATTACHMENT
+                and asset.size == self.attrs[asset.external_id]["size"]
                 and asset.is_uploaded
                 and not asset.is_deleted
                 and asset.attributes == self.attrs[asset.external_id]
@@ -370,7 +390,7 @@ class Destination:
             if not uploaded:
                 self.check_bytes(asset.asset.name, asset.external_id)
         require(not files, "Missing attachments")
-        comments = {c.external_id: c for c in records(IssueComment).select_related("parent")}
+        comments = {c.external_id: c for c in records(IssueComment).select_related("parent", "description")}
         require(
             len(comments) == records(IssueComment).count() == self.plan["report"]["counts"]["comments"],
             "Comment count mismatch",
@@ -415,6 +435,8 @@ class Destination:
                     comment
                     and comment.issue_id == issue.pk
                     and comment.comment_html == linked_comment(post, attachments[key])
+                    and comment.description_id
+                    and comment.description.description_html == comment.comment_html
                     and comment.actor_id == self.user(post["author"]).pk
                     and dates(comment, post)
                     and (comment.parent.external_id if comment.parent else None) == post["parent"],

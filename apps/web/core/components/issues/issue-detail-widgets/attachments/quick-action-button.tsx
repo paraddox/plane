@@ -5,9 +5,11 @@
  */
 
 import React, { useCallback, useState } from "react";
+import { Paperclip } from "lucide-react";
 import { observer } from "mobx-react";
 import type { FileRejection } from "react-dropzone";
 import { useDropzone } from "react-dropzone";
+import { useTranslation } from "@plane/i18n";
 import { PlusIcon } from "@plane/propel/icons";
 // plane imports
 import { TOAST_TYPE, setToast } from "@plane/propel/toast";
@@ -17,19 +19,21 @@ import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 // plane web hooks
 import { useFileSize } from "@/plane-web/hooks/use-file-size";
 // local imports
+import { IssueDetailWidgetButton } from "../widget-button";
 import { useAttachmentOperations } from "./helper";
 
 type Props = {
   workspaceSlug: string;
   projectId: string;
   issueId: string;
-  customButton?: React.ReactNode;
+  showLabel?: boolean;
   disabled?: boolean;
   issueServiceType: TIssueServiceType;
 };
 
 export const IssueAttachmentActionButton = observer(function IssueAttachmentActionButton(props: Props) {
-  const { workspaceSlug, projectId, issueId, customButton, disabled = false, issueServiceType } = props;
+  const { workspaceSlug, projectId, issueId, showLabel, disabled = false, issueServiceType } = props;
+  const { t } = useTranslation();
   // state
   const [isLoading, setIsLoading] = useState(false);
   // store hooks
@@ -96,20 +100,26 @@ export const IssueAttachmentActionButton = observer(function IssueAttachmentActi
     disabled: isLoading || disabled,
   });
 
+  const handleClick = (event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    open();
+  };
+
   return (
     <div {...getRootProps()}>
       <input {...getInputProps()} />
-      <button
-        type="button"
-        aria-label="Add attachment"
-        disabled={isLoading || disabled}
-        onClick={(event) => {
-          event.stopPropagation();
-          open();
-        }}
-      >
-        {customButton ? customButton : <PlusIcon className="h-4 w-4" />}
-      </button>
+      {showLabel ? (
+        <IssueDetailWidgetButton
+          title={t("common.attach")}
+          icon={<Paperclip className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={2} />}
+          disabled={isLoading || disabled}
+          onClick={handleClick}
+        />
+      ) : (
+        <button type="button" aria-label={t("common.attach")} disabled={isLoading || disabled} onClick={handleClick}>
+          <PlusIcon className="h-4 w-4" />
+        </button>
+      )}
     </div>
   );
 });

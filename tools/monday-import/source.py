@@ -313,17 +313,28 @@ def snapshot(folder, board_id, fetch=request, transfer=download):
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         for group in batches(list(files)):
             # Discard signed URLs; save only stable identifiers and checked bytes.
-            missing = [key for key in group if not (directory / number(key)).exists()]
+            missing = []
+            for key in group:
+                path = directory / number(key)
+                if not path.exists():
+                    missing.append(key)
+                    continue
+                saved = path.with_suffix(".sha256")
+                require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
+                checksums[key] = checksum(path)
+                require(saved.is_file() and read(saved) == checksums[key], f"Damaged asset {key} on resume")
             if missing:
                 urls = by_id(fetch(queries.DOWNLOAD, ids=missing)["assets"], missing)
                 for key in missing:
                     path = Path(temp) / key
                     transfer(urls[key]["public_url"], path, files[key]["file_size"])
+                    require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
+                    checksums[key] = checksum(path)
+                    # Publish the checksum first so an interruption never leaves an unchecked completed file.
+                    saved = path.with_suffix(".sha256")
+                    dump(saved, checksums[key])
+                    saved.replace(directory / saved.name)
                     path.rename(directory / key)
-            for key in group:
-                path = directory / key
-                require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
-                checksums[key] = checksum(path)
         # A long transfer or a resumed snapshot can outlive the metadata it started with.
         if board_record(fetch, queries.BOARD, board_id) != data["board"]:
             refreshed = capture(fetch, board_id)
@@ -337,5 +348,7 @@ def snapshot(folder, board_id, fetch=request, transfer=download):
         manifest = Path(temp) / "snapshot.json"
         dump(manifest, data)
         manifest.rename(folder / manifest.name)
+    for key in checksums:
+        (directory / f"{key}.sha256").unlink()
     partial.unlink()
     return data

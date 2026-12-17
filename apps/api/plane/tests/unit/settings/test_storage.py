@@ -12,6 +12,8 @@ from rest_framework.exceptions import ValidationError
 
 @pytest.mark.unit
 def test_attachment_limit_is_distinct_and_never_clamps_declared_bytes(settings):
+    assert "text/html" in settings.WORK_ITEM_ATTACHMENT_MIME_TYPES
+    assert "text/html" not in settings.ATTACHMENT_MIME_TYPES
     settings.ATTACHMENT_SIZE_LIMIT = settings.FILE_SIZE_LIMIT + 1
     size = settings.ATTACHMENT_SIZE_LIMIT
     assert validate_attachment_size(str(size)) == size

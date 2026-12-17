@@ -101,9 +101,9 @@ class IssueAttachmentV2Endpoint(BaseAPIView):
     def post(self, request, slug, project_id, issue_id):
         name = sanitize_filename(request.data.get("name")) or "unnamed"
         type = request.data.get("type", False)
-        size_limit = validate_attachment_size(request.data.get("size", settings.ATTACHMENT_SIZE_LIMIT))
+        size_limit = validate_attachment_size(request.data.get("size"))
 
-        if not type or type not in settings.ATTACHMENT_MIME_TYPES:
+        if not type or type not in settings.WORK_ITEM_ATTACHMENT_MIME_TYPES:
             return Response(
                 {"error": "Invalid file type.", "status": False},
                 status=status.HTTP_400_BAD_REQUEST,
