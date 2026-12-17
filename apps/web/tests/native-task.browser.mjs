@@ -23,8 +23,11 @@ const root = `/api/workspaces/${fixture.workspace}/projects/${fixture.project}/`
 const created = [];
 
 async function createTask(mobile, filled) {
-  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 });
   await page.goto(`${web}/${fixture.workspace}/projects/${fixture.project}/issues/`);
+  if (mobile) {
+    await page.getByRole("button", { name: "Add work item", exact: true }).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+  }
   await page.getByRole("button", { name: mobile ? "Work item" : "Add work item", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Requirements", { exact: true }).waitFor();
@@ -106,6 +109,9 @@ async function createTask(mobile, filled) {
     assert.equal(await edit.getByLabel("Requirements", { exact: true }).inputValue(), updated);
     assert.equal(await edit.getByLabel("Acceptance criterion 1", { exact: true }).inputValue(), "Works offline.");
     assert.equal(await edit.getByLabel("Release", { exact: true }).inputValue(), releaseId);
+    const mode = edit.getByLabel("Execution mode", { exact: true });
+    await mode.and(edit.locator("select:enabled")).waitFor();
+    assert.equal(await mode.inputValue(), "inherit");
     const edited = "Requirements updated through the Edit dialog.";
     await edit.getByLabel("Requirements", { exact: true }).fill(edited);
     const savedEdit = page.waitForResponse(
@@ -116,7 +122,8 @@ async function createTask(mobile, filled) {
     await edit.getByRole("button", { name: "Update", exact: true }).click();
     const savedResponse = await savedEdit;
     assert.equal(savedResponse.status(), 200);
-    assert.equal((await savedResponse.json()).requirements, edited);
+    const savedTask = await savedResponse.json();
+    assert.equal(savedTask.requirements, edited);
     await edit.waitFor({ state: "hidden" });
     await page.goto(`${web}/${fixture.workspace}/projects/${fixture.project}/issues/${task.id}/`);
     await intent
@@ -131,6 +138,20 @@ async function createTask(mobile, filled) {
       edited
     );
     assert.equal(await intent.getByLabel("Requirements", { exact: true }).inputValue(), edited);
+    const descriptionSaved = page.waitForResponse(
+      (result) =>
+        result.request().method() === "PATCH" &&
+        new URL(result.url()).pathname === root + `issues/${task.id}/` &&
+        Object.hasOwn(result.request().postDataJSON(), "description_html")
+    );
+    await page.locator('.ProseMirror[contenteditable="true"]').first().fill("Updated product description.");
+    const descriptionResponse = await descriptionSaved;
+    assert.equal(descriptionResponse.status(), 200);
+    const detail = await context.request.get(web + root + `issues/${task.id}/`);
+    assert.equal(detail.status(), 200);
+    const updatedTask = await detail.json();
+    assert.match(updatedTask.description_html, /Updated product description\./);
+    assert.equal(updatedTask.spec_revision, savedTask.spec_revision + 1);
   }
 }
 
@@ -142,6 +163,7 @@ async function saveDraft() {
   await dialog.getByPlaceholder("Title", { exact: true }).fill(`Native draft ${Date.now()}`);
   await dialog.getByLabel("Requirements", { exact: true }).fill("Preserve draft requirements.");
   await dialog.getByLabel("Acceptance criterion 1", { exact: true }).fill("Survives reopening.");
+  await dialog.getByLabel("Execution mode", { exact: true }).selectOption("manual");
   await dialog.getByRole("button", { name: "Discard", exact: true }).click();
   const saved = page.waitForResponse(
     (response) =>
@@ -153,11 +175,13 @@ async function saveDraft() {
   assert.equal(response.status(), 201);
   const draft = await response.json();
   assert.equal(draft.requirements, "Preserve draft requirements.");
+  assert.equal(draft.execution_mode, "manual");
   await page.goto(`${web}/${fixture.workspace}/drafts/`);
   await page.locator(`#issue-${draft.id}`).dblclick();
   await dialog.getByLabel("Requirements", { exact: true }).waitFor();
   assert.equal(await dialog.getByLabel("Requirements", { exact: true }).inputValue(), draft.requirements);
   assert.equal(await dialog.getByLabel("Acceptance criterion 1", { exact: true }).inputValue(), "Survives reopening.");
+  assert.equal(await dialog.getByLabel("Execution mode", { exact: true }).inputValue(), "manual");
   await page.screenshot({ path: `${output}/draft-reopened.png`, fullPage: true });
 }
 

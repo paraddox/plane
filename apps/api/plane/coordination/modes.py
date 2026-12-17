@@ -72,7 +72,7 @@ def initial_status(issue, *, check_setup=False):
         policy = ProjectExecutionPolicy.objects.using("default").filter(project_id=issue.project_id).first()
         if mode == "inherit":
             mode = policy.default_mode if policy and policy.enabled else "manual"
-        elif check_setup:
+        if mode == "agent" and check_setup:
             require_setup(policy)
     if mode == "manual":
         return WorkItemContract.Status.MANUAL

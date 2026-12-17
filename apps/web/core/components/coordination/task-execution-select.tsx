@@ -19,6 +19,7 @@ export function TaskExecutionSelect({ workspaceSlug, projectId, value, effective
   );
   const available = policy?.enabled && policy.agents_configured;
   const mode = value === "inherit" && effectiveMode ? effectiveMode : policy?.default_mode;
+  const usesAgent = value === "agent" || (value !== "manual" && mode === "agent");
   return (
     <div className="min-w-0">
       <select
@@ -29,7 +30,7 @@ export function TaskExecutionSelect({ workspaceSlug, projectId, value, effective
         disabled={disabled || !policy || !!error}
         onChange={(event) => onChange(event.target.value as TTaskExecutionMode)}
       >
-        <option value="inherit">
+        <option value="inherit" disabled={value === "manual" && mode === "agent" && !available}>
           {!mode ? "Project default" : mode === "agent" ? "Default: Agent" : "Default: Manual"}
         </option>
         <option value="manual">Manual</option>
@@ -37,7 +38,7 @@ export function TaskExecutionSelect({ workspaceSlug, projectId, value, effective
           Agent
         </option>
       </select>
-      {value === "agent" && policy && !available && !error && (
+      {usesAgent && policy && !available && !error && (
         <p role="status" className="break-words text-secondary">
           Agent mode is unavailable in this project.
         </p>

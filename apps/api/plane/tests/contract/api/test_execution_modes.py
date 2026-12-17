@@ -113,6 +113,21 @@ def test_unconfigured_project_rejects_agent_opt_in_without_partial_changes(manua
     assert not CoordinationEvent.objects.filter(project=project, kind="task.ready").exists()
 
 
+@pytest.mark.parametrize("choice", ["inherit", "agent"])
+def test_removing_manual_override_requires_current_agent_setup(execution, choice):
+    _, human, project, _, _, _, _, _, dispatcher_key, _ = execution
+    issue = create(human, project, execution_mode="manual")
+    dispatcher_key.is_active = False
+    dispatcher_key.save(update_fields=["is_active"])
+
+    response = change(human, issue, choice)
+    assert response.status_code == 400, response.data
+    assert "execution_mode" in response.data
+    issue.refresh_from_db()
+    assert issue.execution_mode == "manual" and issue.spec_revision == 1
+    assert not CoordinationEvent.objects.filter(issue=issue, kind="task.ready").exists()
+
+
 def test_project_default_moves_only_inherited_open_items_and_dispatches_once(execution):
     dispatcher, human, project, _, _, _, _, worker, _, prefix = execution
     policy(execution, "manual")

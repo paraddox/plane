@@ -22,13 +22,27 @@ page.on("pageerror", (error) => errors.push(error.message));
 const root = `/api/workspaces/${fixture.workspace}/projects/${fixture.project}/coordination/`;
 const machine = root.replace("/api/", "/api/v1/");
 const task = `work-items/${fixture.issue}/`;
+let descriptionWrites = 0;
+page.on("request", (request) => {
+  if (
+    request.method() === "PATCH" &&
+    request.url().endsWith(`/issues/${fixture.issue}/`) &&
+    Object.hasOwn(request.postDataJSON(), "description_html")
+  )
+    descriptionWrites++;
+});
 async function api(path, { key, method = "GET", data, expected = 200 } = {}) {
   const response = await context.request.fetch(backend + path, {
     method,
     data,
     headers: key ? { "X-Api-Key": key } : {},
   });
-  assert.equal(response.status(), expected, `${method} ${path}: ${response.status()}`);
+  if (response.status() !== expected) {
+    const failure = await response.json().catch(() => ({}));
+    assert.fail(
+      `${method} ${path}: expected ${expected}, got ${response.status()} ${failure.detail ?? failure.error ?? ""}`
+    );
+  }
   return expected === 204 ? null : response.json();
 }
 async function fits(view, label) {
@@ -154,10 +168,17 @@ try {
   await panel.getByRole("button", { name: "Refresh workflow", exact: true }).click();
   const answerText = `Yes, include both and their acceptance evidence (attempt ${run.attempt}).`;
   await panel.getByRole("textbox", { name: `Answer: ${question.text}`, exact: true }).fill(answerText);
+  const answerSaved = page.waitForResponse(
+    (response) => response.request().method() === "POST" && response.url().endsWith(`/questions/${question.id}/answer/`)
+  );
   await panel.getByRole("button", { name: "Post answer", exact: true }).click();
+  const saved = await answerSaved;
+  assert.equal(saved.status(), 200);
   await panel.getByText(answerText, { exact: true }).waitFor();
   overview = await api(machine + task + "overview/", { key });
   const answeredQuestion = overview.questions.find((value) => value.id === question.id);
+  assert.ok(answeredQuestion.answer_comment);
+  assert.equal(answeredQuestion.answer_comment, (await saved.json()).answer_comment);
   await api(machine + task + `questions/${question.id}/resolve/`, {
     key,
     method: "POST",
@@ -282,6 +303,7 @@ try {
   assert.equal(overview.contract.status, "review");
   assert.equal(overview.questions.find((row) => row.id === question.id).resolved_at !== null, true);
   assert.equal(overview.evidence.filter((row) => row.run === run.id).length, 3);
+  assert.equal(descriptionWrites, 0, "Opening a task must not rewrite its description or invalidate the run");
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({

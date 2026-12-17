@@ -66,6 +66,10 @@ test("task selector distinguishes inheritance from both overrides and gates unco
   policy.default_mode = "agent";
   assert.match(render("inherit"), /value="inherit" selected="">Default: Agent/);
   assert.match(render("manual"), /value="manual" selected="">Manual/);
+  policy.agents_configured = false;
+  assert.match(render("manual"), /value="inherit" disabled="">Default: Agent/);
+  assert.match(render("inherit"), /Agent mode is unavailable in this project/);
+  assert.doesNotMatch(render("manual"), /Agent mode is unavailable in this project/);
 });
 
 test("changing the creation project preserves execution overrides, not the previous project's release", () => {

@@ -29,7 +29,6 @@ type TFormData = {
   id: string;
   description_html: string;
   description_json?: object;
-  isMigrationUpdate: boolean;
 };
 
 type Props = {
@@ -68,13 +67,7 @@ type Props = {
   /**
    * @description Submit handler, the actual function which will be called when the form is submitted
    */
-  onSubmit: (
-    value: {
-      description_html: string;
-      description_json: object | undefined;
-    },
-    isMigrationUpdate?: boolean
-  ) => Promise<void>;
+  onSubmit: (value: { description_html: string; description_json: object | undefined }) => Promise<void>;
   /**
    * @description Placeholder, if not provided, the placeholder will be the default placeholder
    */
@@ -126,7 +119,6 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
   const [localDescription, setLocalDescription] = useState<TFormData>({
     id: entityId,
     description_html: initialValue?.trim() ?? "",
-    isMigrationUpdate: false,
   });
   // ref to track if there are unsaved changes
   const hasUnsavedChanges = useRef(false);
@@ -144,20 +136,16 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     defaultValues: {
       id: entityId,
       description_html: initialValue?.trim() ?? "",
-      isMigrationUpdate: false,
     },
   });
 
   // submit handler
   const handleDescriptionFormSubmit = useCallback(
     async (formData: TFormData) => {
-      await onSubmit(
-        {
-          description_html: formData.description_html,
-          description_json: formData.description_json,
-        },
-        formData.isMigrationUpdate
-      );
+      await onSubmit({
+        description_html: formData.description_html,
+        description_json: formData.description_json,
+      });
       // Update lastSavedContent after successful save
       lastSavedContent.current = formData.description_html;
     },
@@ -173,12 +161,10 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
     reset({
       id: entityId,
       description_html: normalizedValue,
-      isMigrationUpdate: false,
     });
     setLocalDescription({
       id: entityId,
       description_html: normalizedValue,
-      isMigrationUpdate: false,
     });
     // Reset unsaved changes flag when form is reset
     hasUnsavedChanges.current = false;
@@ -243,10 +229,11 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
           projectId={projectId}
           dragDropEnabled
           onChange={(description_json, description_html, options) => {
-            if (description_html === lastSavedContent.current) return;
+            // Opening imported HTML generates block IDs. Persist them with the next real edit,
+            // not as a specification change that would invalidate an active agent run.
+            if (options?.isMigrationUpdate || description_html === lastSavedContent.current) return;
             setIsSubmitting("submitting");
             onChange(description_html);
-            setValue("isMigrationUpdate", !!options?.isMigrationUpdate);
             setValue("description_json", description_json);
             hasUnsavedChanges.current = true;
             debouncedFormSave();
@@ -274,7 +261,7 @@ export const DescriptionInput = observer(function DescriptionInput(props: Props)
               return asset_id;
             } catch (error) {
               console.log("Error in uploading asset:", error);
-              throw new Error("Asset upload failed. Please try again later.");
+              throw new Error("Asset upload failed. Please try again later.", { cause: error });
             }
           }}
           duplicateFile={async (assetId: string) => {

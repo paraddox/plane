@@ -153,7 +153,8 @@ def ensure_task_contract(issue):
         project=issue.project,
         owner=issue.created_by,
         created_by=issue.created_by,
-        status=initial_status(issue, check_setup=True),
+        # A temporary gap in agent registration must not block ordinary task creation.
+        status=initial_status(issue, check_setup=issue.execution_mode == "agent"),
     )
     contract.save(disable_auto_set_user=True)
     if contract.status == "manual":
