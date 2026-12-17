@@ -39,10 +39,7 @@ from .test_coordination_contracts import coordination as coordination
 def execution(coordination, create_user):
     human, project, issue, prefix = coordination
     State.objects.create(project=project, name="Todo", group="unstarted", default=True, color="#777777")
-    policy = ProjectExecutionPolicy.objects.create(
-        project=project,
-        enabled=True,
-    )
+    policy = ProjectExecutionPolicy.objects.get(project=project)
     owner, _ = WorkItemContract.objects.update_or_create(
         issue=issue,
         defaults={

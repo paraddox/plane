@@ -17,6 +17,7 @@ from plane.db.models import AgentRun, CoordinationEvent, Project, FileAsset
 from plane.db.models.api import hash_api_token
 from plane.db.models.codex import AgentConversation, AgentChatMessage, CodexCommand, CodexProject, CodexThread
 from plane.coordination.notifications import WORKER_EVENT_TYPES
+from plane.coordination.modes import current_dispatch
 from .chat import assistant_message, ensure_conversation, is_closed, share_file
 from .client import CodexClient, RPCError
 from .signals import CHANNEL, database_params, wake
@@ -643,6 +644,9 @@ class Runtime:
                     .distinct()
                 )
                 if event.kind == "task.ready" and not bindings.exists():
+                    if not current_dispatch(event):
+                        state.event_cursor = event.sequence
+                        continue
                     bindings = CodexThread.objects.filter(project=state.project, role="overseer")
                     pending = CodexCommand.objects.filter(
                         thread__in=bindings,
@@ -650,6 +654,8 @@ class Runtime:
                         event__issue_id=event.issue_id,
                         state__in=["queued", "submitting", "sent", "uncertain"],
                     )
+                    if event.spec_revision is not None:
+                        pending = pending.filter(event__spec_revision=event.spec_revision)
                     latest_claim = (
                         CoordinationEvent.objects.filter(
                             project=state.project, issue_id=event.issue_id, kind="run.claimed"
@@ -677,6 +683,18 @@ class Runtime:
                     )
                 state.event_cursor = event.sequence
             state.save(update_fields=["event_cursor"])
+
+    @db
+    def next_command(self, thread):
+        queued = thread.commands.filter(state="queued")
+        if thread.role != "overseer":
+            return queued.first()
+        # A queued dispatch may have waited for a connection or a previous turn.
+        for command in queued.select_related("event").iterator():
+            if command.event_id and command.event.kind == "task.ready" and not current_dispatch(command.event):
+                queued.filter(pk=command.pk).update(state="cancelled")
+                continue
+            return command
 
     async def pump(self):
         await self.collect_events()
@@ -726,7 +744,7 @@ class Runtime:
                 continue
             if thread.state != "idle":
                 continue
-            command = await db(lambda: thread.commands.filter(state="queued").first())()
+            command = await self.next_command(thread)
             if not command:
                 continue
             await db(CodexThread.objects.filter(pk=thread.pk).update)(state="busy")

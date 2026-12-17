@@ -128,7 +128,10 @@ test("switching work items remounts conversation state instead of carrying a dra
     compilerOptions: { target: ts.ScriptTarget.ESNext, jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
   });
   const exports = {};
+  const data = { contract: { status: "ready" }, has_conversation: false };
   const mocks = {
+    react: { ...React, useEffect: () => {}, useRef: (current) => ({ current }) },
+    "@/hooks/use-task-overview": { useTaskOverview: () => ({ data }) },
     "mobx-react": { observer: (component) => component },
     "@plane/constants": { EUserPermissions: { ADMIN: "admin" }, EUserPermissionsLevel: { PROJECT: "project" } },
     "@/components/coordination/task-panel": { TaskCoordinationPanel: () => null },
@@ -148,6 +151,14 @@ test("switching work items remounts conversation state instead of carrying a dra
     assert.equal(conversation.props.issueId, issueId);
     assert.ok(conversation.key.includes(issueId));
   }
+  data.contract.status = "manual";
+  const chat = () =>
+    React.Children.toArray(
+      exports.IssueTaskCoordination({ section: "execution", issueId: "manual", isEditable: true }).props.children
+    ).find((child) => child.type === Conversation);
+  assert.equal(chat(), undefined);
+  data.has_conversation = true;
+  assert.equal(chat().props.canWrite, false);
 });
 
 for (const [state, label] of [

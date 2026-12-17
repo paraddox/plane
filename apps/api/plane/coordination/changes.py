@@ -13,7 +13,7 @@ def emit_task_change(issue_id, kind, *, actor=None, payload=None):
         .select_related("project", "issue")
         .first()
     )
-    if not contract or contract.issue.is_draft or contract.status == "draft":
+    if not contract or contract.issue.is_draft or contract.status in ("draft", "manual"):
         return
     current_user = get_current_user()
     if current_user is not None and current_user.is_authenticated:

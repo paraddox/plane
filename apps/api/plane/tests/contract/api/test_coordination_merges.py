@@ -620,6 +620,23 @@ def test_retry_rejection_does_not_discard_an_earlier_unknown_write(merge_flow):
 
 
 @pytest.mark.django_db(transaction=True)
+def test_in_flight_merge_blocks_task_and_project_mode_changes(merge_flow):
+    execution, agent, run_id, provider, _, session, _ = merge_flow
+    _, human, project, issue, _, policy, _, _, _, prefix = execution
+    advance(merge_flow)
+    provider.failure = ProviderUnavailable()
+    assert agent.post(prefix + f"runs/{run_id}/merge/", MERGE_INPUT, format="json").status_code == 202
+    task = f"/api/workspaces/{project.workspace.slug}/projects/{project.pk}/issues/{issue.pk}/"
+    assert human.patch(task, {"execution_mode": "manual", "expected_revision": 1}, format="json").status_code == 409
+    response = human.put(session + "policy/", {"default_mode": "manual"}, format="json")
+    assert response.status_code == 409, response.data
+    policy.refresh_from_db()
+    issue.refresh_from_db()
+    assert policy.default_mode == "agent" and issue.execution_mode == "inherit"
+    assert AgentRun.objects.get(pk=run_id).status == "merging"
+
+
+@pytest.mark.django_db(transaction=True)
 def test_task_deletion_cannot_erase_an_in_flight_merge(merge_flow):
     execution, agent, run_id, provider, _, _, _ = merge_flow
     _, _, _, issue, _, _, _, _, _, prefix = execution

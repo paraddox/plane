@@ -5,7 +5,6 @@
  */
 
 import { observer } from "mobx-react";
-import { Package } from "lucide-react";
 // i18n
 import { useTranslation } from "@plane/i18n";
 // ui icons
@@ -47,7 +46,7 @@ import type { TIssueOperations } from "../issue-detail";
 import { IssueCycleSelect } from "../issue-detail/cycle-select";
 import { IssueLabel } from "../issue-detail/label";
 import { IssueModuleSelect } from "../issue-detail/module-select";
-import { IssueReleaseSelect } from "../issue-detail/release-select";
+import { IssueTaskProperties } from "../issue-detail/task-properties";
 
 interface IPeekOverviewProperties {
   workspaceSlug: string;
@@ -242,14 +241,13 @@ export const PeekOverviewProperties = observer(function PeekOverviewProperties(p
           </SidebarPropertyListItem>
         )}
 
-        <SidebarPropertyListItem icon={Package} label="Release">
-          <IssueReleaseSelect
-            workspaceSlug={workspaceSlug}
-            projectId={projectId}
-            issueId={issueId}
-            disabled={disabled || !!issue.archived_at}
-          />
-        </SidebarPropertyListItem>
+        <IssueTaskProperties
+          workspaceSlug={workspaceSlug}
+          projectId={projectId}
+          issueId={issueId}
+          disabled={disabled || !!issue.archived_at}
+          closed={stateDetails?.group === "completed" || stateDetails?.group === "cancelled"}
+        />
         <SidebarPropertyListItem icon={ParentPropertyIcon} label={t("common.parent")}>
           <IssueParentSelectRoot
             className="h-7.5 w-full grow"

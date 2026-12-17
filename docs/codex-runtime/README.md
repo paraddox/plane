@@ -62,6 +62,8 @@ Repository access, SSH/GitHub credentials, build and deployment knowledge remain
 on those hosts or in project guidance, not in Plane forms.
 
 Create the project's main agent/key in **Project settings > Agent coordination**.
+New projects default to Manual. Enable execution and either opt individual work
+items into Agent mode or [change the project default](../agent-coordination.md#manual-and-agent-modes).
 Register a worker identity with the existing `register_coordination_agent` command
 and use its user ID in the manifest. Enable execution for the project. This is a
 manual onboarding operation; adding a Plane project does not enroll a host.

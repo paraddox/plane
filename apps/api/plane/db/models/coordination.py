@@ -36,8 +36,17 @@ class ProjectRelease(ProjectBaseModel):
         ]
 
 
+class ExecutionMode(models.TextChoices):
+    MANUAL = "manual", "Manual"
+    AGENT = "agent", "Agent"
+
+
+TASK_MODE_CHOICES = [("inherit", "Project default"), *ExecutionMode.choices]
+
+
 class ProjectExecutionPolicy(ProjectBaseModel):
     enabled = models.BooleanField(default=False)
+    default_mode = models.CharField(max_length=20, choices=ExecutionMode.choices, default=ExecutionMode.MANUAL)
 
     class Meta:
         db_table = "project_execution_policies"
@@ -50,6 +59,7 @@ class ProjectExecutionPolicy(ProjectBaseModel):
 
 class WorkItemContract(ProjectBaseModel):
     class Status(models.TextChoices):
+        MANUAL = "manual", "Manual"
         DRAFT = "draft", "Draft"
         READY = "ready", "Ready for Agent"
         IN_PROGRESS = "in_progress", "In Progress"

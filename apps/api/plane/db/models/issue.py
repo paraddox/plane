@@ -25,6 +25,7 @@ from plane.utils.uuid import convert_uuid_to_integer
 from .description import Description
 from plane.db.mixins import ChangeTrackerMixin
 from .state import StateGroup
+from .coordination import TASK_MODE_CHOICES
 
 
 def get_default_properties():
@@ -158,6 +159,7 @@ class Issue(ProjectBaseModel):
     completed_at = models.DateTimeField(null=True)
     archived_at = models.DateField(null=True)
     is_draft = models.BooleanField(default=False)
+    execution_mode = models.CharField(max_length=20, choices=TASK_MODE_CHOICES, default="inherit")
     external_source = models.CharField(max_length=255, null=True, blank=True)
     external_id = models.CharField(max_length=255, blank=True, null=True)
     type = models.ForeignKey(
@@ -206,6 +208,13 @@ class Issue(ProjectBaseModel):
     def spec_revision(self):
         specification = self.task_specification()
         return specification.spec_revision if specification else 1
+
+    @property
+    def effective_execution_mode(self):
+        specification = self.task_specification()
+        if not specification or getattr(specification, "status", None) == "manual":
+            return "manual"
+        return "agent"
 
     def save(self, *args, **kwargs):
         if self.state is None:

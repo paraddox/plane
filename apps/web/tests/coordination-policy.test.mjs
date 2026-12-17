@@ -15,7 +15,7 @@ const { outputText } = ts.transpileModule(source, {
 const exports = {};
 const mocks = {
   swr: ([key]) => ({
-    data: key === "coordination-policy" ? { enabled: true } : [],
+    data: key === "coordination-policy" ? { enabled: false, default_mode: "manual", agents_configured: false } : [],
   }),
   "@/services/coordination.service": { CoordinationService: function () {} },
   "./helpers": { coordinationError: String },
@@ -35,9 +35,34 @@ test("project policy has no repository setup or timed worker authority", () => {
     })
   );
   assert.match(html, /Agent execution enabled/);
+  assert.match(html, /Default work item mode/);
+  assert.match(html, /<input(?=[^>]*value="manual")[^>]*checked/);
+  assert.match(html, /<input(?=[^>]*value="agent")[^>]*disabled/);
   assert.match(html, /Create release/);
   assert.doesNotMatch(
     html,
     /Repositories|Repository \(owner\/name\)|Base branch|Credential lifetime|Execution lease|Add repository|Required CI checks|Context references/
   );
+});
+
+test("task selector distinguishes inheritance from both overrides and gates unconfigured agents", () => {
+  const selector = readFileSync(
+    new URL("../core/components/coordination/task-execution-select.tsx", import.meta.url),
+    "utf8"
+  );
+  const compiled = ts.transpileModule(selector, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  });
+  const module = {};
+  const policy = { enabled: true, agents_configured: false, default_mode: "manual" };
+  const imports = { ...mocks, swr: () => ({ data: policy }) };
+  runInNewContext(compiled.outputText, { exports: module, require: (name) => imports[name] ?? require(name) });
+  const render = (value) => renderToStaticMarkup(createElement(module.TaskExecutionSelect, { projectId: "p", value }));
+  assert.match(render(), /value="inherit" selected="">Default: Manual/);
+  assert.match(render(), /value="agent" disabled/);
+  policy.agents_configured = true;
+  assert.match(render("agent"), /value="agent" selected="">Agent/);
+  policy.default_mode = "agent";
+  assert.match(render("inherit"), /value="inherit" selected="">Default: Agent/);
+  assert.match(render("manual"), /value="manual" selected="">Manual/);
 });

@@ -5,7 +5,10 @@
  */
 
 export type TAcceptanceCriterion = { id: string; description: string };
+export type TExecutionMode = "manual" | "agent";
+export type TTaskExecutionMode = "inherit" | TExecutionMode;
 export type TContractStatus =
+  | "manual"
   | "draft"
   | "ready"
   | "in_progress"
@@ -20,6 +23,7 @@ export type TWorkItemContract = {
   project: string;
   owner: string;
   owner_ids: string[];
+  execution_mode: TTaskExecutionMode;
   release: string | null;
   requirements: string;
   definition_of_done: TAcceptanceCriterion[];
@@ -34,6 +38,7 @@ export type TWorkItemContract = {
   updated_at: string;
 };
 export type TContractInput = Pick<TWorkItemContract, "requirements" | "definition_of_done"> & {
+  execution_mode?: TTaskExecutionMode;
   release_id?: string | null;
   expected_revision?: number;
 };
@@ -51,6 +56,8 @@ export type TProjectRelease = {
 export type TExecutionPolicy = {
   project: string;
   enabled: boolean;
+  default_mode: TExecutionMode;
+  agents_configured: boolean;
 };
 export type TAgentRun = {
   id: string;
@@ -150,6 +157,7 @@ export type TMergeAttempt = {
 };
 export type TCoordinationOverview = {
   inherited_from: string | null;
+  has_conversation: boolean;
   contract: TWorkItemContract;
   runs: TAgentRun[];
   questions: TWorkItemQuestion[];

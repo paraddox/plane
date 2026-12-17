@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Save } from "lucide-react";
-import useSWR from "swr";
+import { useTaskOverview } from "@/hooks/use-task-overview";
 import { CoordinationService } from "@/services/coordination.service";
 import { useTaskWriteState } from "@/hooks/use-task-write-state";
 import { coordinationError } from "./helpers";
@@ -17,13 +17,7 @@ const empty = (): TaskIntent => ({
 export function TaskIntentEditor(props: TaskCoordinationPanelProps) {
   const { workspaceSlug, projectId, issueId, actorId, creatorId, canAdmin, canWrite } = props;
   const writeState = useTaskWriteState(workspaceSlug, projectId, issueId);
-  const {
-    data,
-    error: loadError,
-    mutate,
-  } = useSWR(["task-coordination", workspaceSlug, projectId, issueId], () =>
-    service.overview(workspaceSlug, projectId, issueId)
-  );
+  const { data, error: loadError, mutate } = useTaskOverview(workspaceSlug, projectId, issueId);
   const [value, setValue] = useState<TaskIntent>(empty);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -39,7 +33,7 @@ export function TaskIntentEditor(props: TaskCoordinationPanelProps) {
     !!contract &&
     !data?.inherited_from &&
     canWrite &&
-    (owns || canAdmin) &&
+    (contract.status === "manual" || owns || canAdmin) &&
     !["merging", "merged"].includes(contract.status);
   const stale = !saving && contract && revision.current !== undefined && contract.spec_revision !== revision.current;
 

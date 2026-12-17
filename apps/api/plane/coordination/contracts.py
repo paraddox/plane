@@ -25,6 +25,7 @@ from plane.db.models import (
     WorkItemContract,
     WorkspaceMember,
 )
+from .modes import initial_status
 
 
 class CoordinationConflict(APIException):
@@ -51,7 +52,12 @@ def authorized_project(request, slug, project_id, *, write=False):
 
 
 def require_human(request):
-    if not request.user.is_authenticated or request.user.is_bot or isinstance(getattr(request, "auth", None), APIToken):
+    if (
+        not request
+        or not request.user.is_authenticated
+        or request.user.is_bot
+        or isinstance(getattr(request, "auth", None), APIToken)
+    ):
         raise PermissionDenied("This operation requires an authenticated human session.")
 
 
@@ -139,11 +145,13 @@ def ensure_task_contract(issue):
         project=issue.project,
         owner=issue.created_by,
         created_by=issue.created_by,
-        status=WorkItemContract.Status.DRAFT if issue.is_draft else WorkItemContract.Status.READY,
+        status=initial_status(issue, check_setup=True),
     )
     contract.save(disable_auto_set_user=True)
+    if contract.status == "manual":
+        return contract
     emit_event(issue.project, "task.specification_created", actor=issue.created_by, issue=issue, revision=1)
-    if not issue.is_draft:
+    if contract.status == "ready":
         emit_event(issue.project, "task.ready", actor=issue.created_by, issue=issue, revision=1)
     return contract
 
@@ -179,6 +187,7 @@ class ContractInputSerializer(serializers.Serializer):
 
 class ContractSerializer(serializers.ModelSerializer):
     owner_ids = serializers.SerializerMethodField()
+    execution_mode = serializers.CharField(source="issue.execution_mode", read_only=True)
 
     def get_owner_ids(self, contract):
         return [str(identifier) for identifier in task_owners(contract).values_list("id", flat=True)]
@@ -188,6 +197,7 @@ class ContractSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "issue",
+            "execution_mode",
             "project",
             "owner",
             "owner_ids",
@@ -227,11 +237,31 @@ def locked_contract(project, issue_id):
     return get_object_or_404(WorkItemContract.objects.select_for_update(), issue_id=issue_id, project=project)
 
 
-@transaction.atomic
-def edit_contract(request, project, issue_id, data, *, material_change=False):
-    issue = get_object_or_404(Issue.objects.select_for_update(), pk=issue_id, project=project)
-    contract = WorkItemContract.objects.select_for_update().filter(issue=issue).first()
-    require_editor(request, project, contract=contract, issue=issue)
+def switch_execution(request, contract, status):
+    """Caller holds issue and contract locks. A run never survives an opt-out."""
+    from .execution import cancel_execution
+
+    if (contract.status == "manual") == (status == "manual"):
+        return False
+    if contract.status in ("merging", "merged"):
+        raise CoordinationConflict("Reconcile the repository merge before changing execution mode.")
+    if status == "manual":
+        for run in contract.runs.filter(status__in=["active", "merging"]):
+            cancel_execution(request, contract.project, run.pk)
+    clear_advance_authorization(contract)
+    contract.status = status
+    contract.spec_revision += 1
+    contract.save()
+    if status == "ready":
+        emit_event(
+            contract.project, "task.ready", actor=request.user, issue=contract.issue, revision=contract.spec_revision
+        )
+    return True
+
+
+def edit_contract(request, issue, contract, data, *, material_change=False, mode_changed=False):
+    """Apply a validated task edit while the caller holds the issue and contract locks."""
+    project = issue.project
     serializer = ContractInputSerializer(data=data, context={"project": project})
     serializer.is_valid(raise_exception=True)
     values = serializer.validated_data
@@ -240,19 +270,29 @@ def edit_contract(request, project, issue_id, data, *, material_change=False):
     if created:
         owner = issue.created_by or request.user
         validate_owner(owner, project)
-        contract = WorkItemContract(issue=issue, project=project, owner=owner, **values)
+        contract = WorkItemContract(
+            issue=issue, project=project, owner=owner, status=initial_status(issue, check_setup=True), **values
+        )
     else:
         check_revision(contract, expected)
         if contract.status in (WorkItemContract.Status.MERGING, WorkItemContract.Status.MERGED):
             raise CoordinationConflict("A merging or completed specification cannot be edited.")
         changed = material_change or any(getattr(contract, name) != value for name, value in values.items())
-        if not changed:
-            return contract, False
         for name, value in values.items():
             setattr(contract, name, value)
+        if mode_changed:
+            if issue.archived_at or (issue.state_id and issue.state.group in ("completed", "cancelled")):
+                raise CoordinationConflict("Reopen the work item before changing execution mode.")
+            if switch_execution(request, contract, initial_status(issue, check_setup=True)):
+                return contract, False
+        if not changed:
+            return contract, False
         contract.spec_revision += 1
-        contract.status = WorkItemContract.Status.READY
         clear_advance_authorization(contract)
+        if contract.status == "manual":
+            contract.save()
+            return contract, False
+        contract.status = WorkItemContract.Status.READY
         stale_runs = AgentRun.objects.select_for_update().filter(contract=contract, status="active")
         for run in stale_runs:
             if run.handed_off_at:
@@ -275,6 +315,8 @@ def edit_contract(request, project, issue_id, data, *, material_change=False):
             run.save(update_fields=["status", "finished_at", "updated_at"])
             run.credentials.update(is_active=False)
     contract.save()
+    if contract.status == "manual":
+        return contract, created
     emit_event(
         project,
         "task.specification_created" if created else "task.specification_changed",
@@ -296,6 +338,8 @@ class AdvanceAuthorizationSerializer(serializers.Serializer):
 def authorize_advance_merge(request, project, issue_id, data):
     require_human(request)
     contract = locked_contract(project, issue_id)
+    if contract.status == "manual":
+        raise CoordinationConflict("Manual work items do not have a merge workflow.")
     if not is_task_owner(request.user, contract):
         raise PermissionDenied("Only the task owner can change advance merge authorization.")
     serializer = AdvanceAuthorizationSerializer(data=data)

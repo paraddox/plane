@@ -71,7 +71,9 @@ function renderPanel(data) {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   });
   const mocks = {
-    swr: () => ({ data, error: new Error("Overview temporarily unavailable"), mutate: async () => {} }),
+    "@/hooks/use-task-overview": {
+      useTaskOverview: () => ({ data, error: new Error("Overview temporarily unavailable"), mutate: async () => {} }),
+    },
     "@plane/constants": { API_BASE_URL: "" },
     "@/services/coordination.service": { CoordinationService: MockCoordinationService },
     "@/hooks/use-task-write-state": { useTaskWriteState: () => ({ pending: false }) },
@@ -98,6 +100,10 @@ function renderPanel(data) {
     })
   );
 }
+
+test("manual tasks never show agent controls", () => {
+  assert.equal(renderPanel({ contract: { owner_ids: ["owner"], status: "manual" }, runs: [] }), "");
+});
 
 test("overview refresh errors retain questions and disable writes while allowing refresh", () => {
   const html = renderPanel({

@@ -10,6 +10,7 @@ from plane.db.models import (
     Module,
     ModuleIssue,
     Project,
+    ProjectExecutionPolicy,
     ProjectMember,
     ProjectRelease,
     User,
@@ -21,6 +22,7 @@ from plane.db.models import (
 @pytest.fixture
 def coordination(workspace, create_user):
     project = Project.objects.create(workspace=workspace, name="Coordination", identifier="COORD")
+    ProjectExecutionPolicy.objects.create(project=project, enabled=True, default_mode="agent")
     ProjectMember.objects.create(project=project, member=create_user, role=20)
     issue = Issue(project=project, name="Product task", created_by=create_user)
     issue.save(disable_auto_set_user=True)

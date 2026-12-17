@@ -59,7 +59,7 @@ try {
   await page.getByRole("button", { name: "Save policy", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "Saved" }).waitFor();
   const after = await policy(fixture.second_project);
-  assert.deepEqual((await savedRequest).postDataJSON(), { enabled: before.enabled });
+  assert.deepEqual((await savedRequest).postDataJSON(), { enabled: before.enabled, default_mode: before.default_mode });
   assert.deepEqual(after, before, "Saving the second project must not copy the first project's draft");
   await page.screenshot({ path: `${output}/policy-navigation-desktop.png`, fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });

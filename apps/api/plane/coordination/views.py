@@ -17,10 +17,12 @@ from plane.db.models import AgentProjectAccess, Issue, ProjectExecutionPolicy, P
 from plane.db.models import AgentRun, APIToken
 
 from .agents import create_main_agent, create_dispatcher_key, main_agent_access
+from .modes import agents_configured, apply_project_default, lock_project_modes, ready_tasks, require_setup
 
 from .contracts import (
     AdvanceAuthorizationSerializer,
     ContractSerializer,
+    emit_event,
     authorize_advance_merge,
     authorized_project,
     is_project_admin,
@@ -161,9 +163,19 @@ class ReleaseDetailEndpoint(CoordinationEndpoint):
 
 
 class ExecutionPolicySerializer(serializers.ModelSerializer):
+    agents_configured = serializers.SerializerMethodField()
+
+    def get_agents_configured(self, policy) -> bool:
+        return agents_configured(policy.project)
+
+    def validate(self, attrs):
+        if attrs.get("enabled") is False:
+            attrs.setdefault("default_mode", "manual")
+        return attrs
+
     class Meta:
         model = ProjectExecutionPolicy
-        fields = ["project", "enabled"]
+        fields = ["project", "enabled", "default_mode", "agents_configured"]
         read_only_fields = ["project"]
 
 
@@ -183,10 +195,21 @@ class ExecutionPolicyEndpoint(CoordinationEndpoint):
     @transaction.atomic
     def put(self, request, slug, project_id):
         project = self.project(request, write=True, admin=True)
+        lock_project_modes(project.pk)
         policy, _ = ProjectExecutionPolicy.objects.select_for_update().get_or_create(project=project)
+        previous = policy.default_mode
+        was_enabled = policy.enabled
         serializer = ExecutionPolicySerializer(policy, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        if policy.default_mode == "agent":
+            require_setup(policy)
+        if policy.default_mode != previous:
+            apply_project_default(request, policy)
+        if policy.enabled and not was_enabled:
+            # Ready notifications may have been discarded while execution was paused.
+            for task in ready_tasks(project.pk).filter(issue__execution_mode="agent").select_related("issue"):
+                emit_event(project, "task.ready", actor=request.user, issue=task.issue, revision=task.spec_revision)
         return Response(serializer.data)
 
 
@@ -475,11 +498,6 @@ class CandidatesEndpoint(MachineCoordinationMixin, CoordinationEndpoint):
         require_dispatcher(request, project)
         return self.paginate(
             request=request,
-            queryset=WorkItemContract.objects.filter(project=project)
-            .filter(issue__is_draft=False, issue__archived_at__isnull=True, issue__agent_child__isnull=True)
-            .exclude(issue__state__group__in=["completed", "cancelled", "triage"])
-            .filter(status="ready")
-            .distinct()
-            .order_by("created_at", "id"),
+            queryset=ready_tasks(project.pk).order_by("created_at", "id"),
             on_results=lambda rows: ContractSerializer(rows, many=True).data,
         )

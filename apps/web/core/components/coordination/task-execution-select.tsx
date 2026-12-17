@@ -1,0 +1,47 @@
+import useSWR from "swr";
+import type { TExecutionMode, TTaskExecutionMode } from "@plane/types";
+import { CoordinationService } from "@/services/coordination.service";
+import { coordinationError } from "./helpers";
+
+const service = new CoordinationService();
+type Props = {
+  workspaceSlug: string;
+  projectId: string;
+  value?: TTaskExecutionMode;
+  effectiveMode?: TExecutionMode;
+  onChange: (mode: TTaskExecutionMode) => void;
+  disabled?: boolean;
+};
+
+export function TaskExecutionSelect({ workspaceSlug, projectId, value, effectiveMode, onChange, disabled }: Props) {
+  const { data: policy, error } = useSWR(["coordination-policy", workspaceSlug, projectId], () =>
+    service.policy(workspaceSlug, projectId)
+  );
+  const available = policy?.enabled && policy.agents_configured;
+  const mode = value === "inherit" && effectiveMode ? effectiveMode : policy?.default_mode;
+  return (
+    <div className="min-w-0">
+      <select
+        aria-label="Execution mode"
+        className="w-full min-w-0 rounded bg-transparent py-1 text-body-sm-regular"
+        title={available ? "Execution mode" : "Agent mode requires project setup in Agent coordination"}
+        value={value ?? "inherit"}
+        disabled={disabled || !policy || !!error}
+        onChange={(event) => onChange(event.target.value as TTaskExecutionMode)}
+      >
+        <option value="inherit">
+          {!mode ? "Project default" : mode === "agent" ? "Default: Agent" : "Default: Manual"}
+        </option>
+        <option value="manual">Manual</option>
+        <option value="agent" disabled={!available}>
+          Agent
+        </option>
+      </select>
+      {error && (
+        <p role="alert" className="break-words text-danger-primary">
+          {coordinationError(error)}
+        </p>
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,37 @@ to task notifications and refreshes its own execution access. Plane does not hos
 agent prompts or sessions. See [Agent Notifications](agent-notifications.md) for
 the callback protocol, replay and runtime-independent integration example.
 
+## Manual and Agent Modes
+
+Projects start in **Manual** mode with agent execution disabled. Manual work
+items can move to Done and reopen without a repository, agent, or merge.
+Requirements, definition of done, releases and human assignees are available
+in both modes.
+
+- To pilot agents, complete the setup below, enable **Agent execution** under
+  **Project settings > Agent coordination**, and leave **Default work item mode**
+  on **Manual**. Choose **Agent** on an individual work item.
+- To roll out to the project, change the default to **Agent** and save. This
+  queues existing open items that follow the default as well as future ones.
+  An explicit **Manual** or **Agent** stays pinned through default changes.
+- Owners and project admins can select **Execution** at creation or in the
+  full or preview properties. Choose **Default** to resume following the project.
+  Closed and archived items are not queued. Reopened inherited tasks use the
+  current default. Agent-created child scopes are managed by their parent run.
+- Switching an active task to Manual stops its run, revokes its worker credentials
+  and clears advance merge authorization. Chat history remains read-only. An
+  in-flight merge must be reconciled before changing the affected mode.
+  Turning off agent execution also resets the project default to Manual and
+  suspends execution for explicitly pinned Agent tasks.
+
+The policy API returns `enabled`, `default_mode` (`manual` or `agent`), and
+read-only `agents_configured`. Agent mode requires execution to be enabled,
+an active main-agent key and a registered worker. This verifies registration,
+not whether the external runtime is online. Work items accept `execution_mode`
+(`inherit`, `manual` or `agent`) and expose `effective_execution_mode`.
+Changing a task's mode requires a human session and its current
+`spec_revision` as `expected_revision`.
+
 ## Project Setup
 
 1. Apply the database migrations, including PostgreSQL completion guards.
@@ -85,15 +116,14 @@ GitHub configuration; no production deployment is performed by this branch.
 
 ## Human Workflow
 
-Every work item is agent-first. Requirements and definition of done are native
-fields in task creation, direct detail, and all preview layouts:
+For agent work items:
 
 - The creator and active human assignees are owners. Agent identity belongs to
   the execution run, not the human-assignee field.
 - Requirements and stable definition-of-done criteria form a versioned spec.
   Release assignment is project-local. Existing priority and multiple modules
   remain available.
-- Open tasks are discoverable immediately, even with empty requirements or
+- Open agent tasks are discoverable immediately, even with empty requirements or
   acceptance criteria. Agents claim incomplete work to ask blocking questions;
   incomplete intent cannot pass review-ready or merge. Drafts do not dispatch.
 - The owner may authorize automatic merge in advance for that spec revision.

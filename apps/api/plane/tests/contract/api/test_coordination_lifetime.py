@@ -16,7 +16,12 @@ def test_project_policy_needs_no_repository_or_durations(execution):
     url = prefix.replace("/api/v1/", "/api/") + "policy/"
     response = human.put(url, {"enabled": True}, format="json")
     assert response.status_code == 200, response.data
-    assert response.json() == {"project": str(execution[2].pk), "enabled": True}
+    assert response.json() == {
+        "project": str(execution[2].pk),
+        "enabled": True,
+        "default_mode": "agent",
+        "agents_configured": True,
+    }
 
 
 @pytest.mark.django_db

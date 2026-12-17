@@ -147,6 +147,7 @@ class WorkspaceDraftIssueViewSet(BaseViewSet):
                     "type_id",
                     "description_html",
                     "requirements",
+                    "execution_mode",
                     "definition_of_done",
                     "release_id",
                 )
@@ -218,6 +219,7 @@ class WorkspaceDraftIssueViewSet(BaseViewSet):
         serializer = IssueCreateSerializer(
             data={
                 "requirements": draft_issue.requirements,
+                "execution_mode": draft_issue.execution_mode,
                 "definition_of_done": draft_issue.definition_of_done,
                 "release_id": str(draft_issue.release_id) if draft_issue.release_id else None,
                 **request.data,

@@ -40,6 +40,7 @@ try {
   await page.getByRole("heading", { name: "Execution Policy", exact: true }).waitFor();
   await page.getByLabel("Agent execution enabled").uncheck();
   await page.getByLabel("Agent execution enabled").check();
+  await page.getByText("Agent", { exact: true }).click();
   await page.getByRole("button", { name: "Save policy", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "Saved" }).waitFor();
   const releaseIdentifier = `BROWSER-${Date.now()}`;

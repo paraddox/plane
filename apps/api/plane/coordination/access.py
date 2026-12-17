@@ -158,7 +158,7 @@ def enforce_coordination_access(request, token, *, locked_execution=None, resolv
         if request.method not in SAFE_METHODS:
             targets = personal_write_targets(request, resolved_issue_id=resolved_issue_id)
             if targets and (
-                WorkItemContract.objects.filter(issue_id__in=targets).exists()
+                WorkItemContract.objects.filter(issue_id__in=targets).exclude(status="manual").exists()
                 or RunChild.objects.filter(issue_id__in=targets).exists()
             ):
                 raise PermissionDenied("Coordinated work requires a task-run credential.")
@@ -267,6 +267,7 @@ def enforce_coordination_access(request, token, *, locked_execution=None, resolv
         if category == "task" and request.method == "PATCH":
             require_capability(token, "task:update")
             if set(request.data) & {
+                "execution_mode",
                 "requirements",
                 "definition_of_done",
                 "release_id",

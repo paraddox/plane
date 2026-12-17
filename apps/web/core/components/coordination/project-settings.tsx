@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { Check, Pencil, RefreshCw, Save } from "lucide-react";
 import useSWR from "swr";
 import { Button } from "@plane/propel/button";
-import type { TExecutionPolicy, TProjectRelease } from "@plane/types";
+import type { TExecutionMode, TProjectRelease } from "@plane/types";
 import { CoordinationService } from "@/services/coordination.service";
 import { coordinationError } from "./helpers";
 import { ProjectAgents } from "./project-agents";
@@ -35,6 +35,7 @@ export function CoordinationProjectSettings({ workspaceSlug, projectId, canAdmin
     mutate: refreshAgents,
   } = useSWR(["coordination-agents", workspaceSlug, projectId], () => service.agents(workspaceSlug, projectId));
   const [enabled, setEnabled] = useState(false);
+  const [defaultMode, setDefaultMode] = useState<TExecutionMode>("manual");
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -49,6 +50,7 @@ export function CoordinationProjectSettings({ workspaceSlug, projectId, canAdmin
   useEffect(() => {
     if (!policy || dirty) return;
     setEnabled(policy.enabled);
+    setDefaultMode(policy.default_mode);
   }, [policy, dirty]);
 
   const change = () => {
@@ -109,13 +111,13 @@ export function CoordinationProjectSettings({ workspaceSlug, projectId, canAdmin
             onSubmit={(event) => {
               event.preventDefault();
               void action(async () => {
-                const input: Omit<TExecutionPolicy, "project"> = {
+                const updated = await service.savePolicy(workspaceSlug, projectId, {
                   enabled,
-                };
-                await service.savePolicy(workspaceSlug, projectId, input);
+                  default_mode: defaultMode,
+                });
+                await refreshPolicy(updated, { revalidate: false });
                 setDirty(false);
                 setSaved(true);
-                await refreshPolicy();
               });
             }}
           >
@@ -126,11 +128,48 @@ export function CoordinationProjectSettings({ workspaceSlug, projectId, canAdmin
                   checked={enabled}
                   onChange={(event) => {
                     setEnabled(event.target.checked);
+                    if (!event.target.checked) setDefaultMode("manual");
                     change();
                   }}
                 />
                 Agent execution enabled
               </label>
+              <fieldset className="space-y-2">
+                <legend className="text-body-sm-medium">Default work item mode</legend>
+                <div className="inline-flex rounded border border-subtle bg-layer-1 p-0.5">
+                  {(["manual", "agent"] as const).map((mode) => (
+                    <label key={mode} className="relative">
+                      <input
+                        type="radio"
+                        name="default_mode"
+                        className="peer sr-only"
+                        value={mode}
+                        checked={defaultMode === mode}
+                        disabled={mode === "agent" && (!enabled || !policy.agents_configured)}
+                        onChange={() => {
+                          setDefaultMode(mode);
+                          change();
+                        }}
+                      />
+                      <span className="peer-checked:shadow-sm peer-focus-visible:ring-accent-primary block cursor-pointer rounded px-4 py-1 text-secondary peer-checked:bg-surface-1 peer-checked:text-primary peer-focus-visible:ring-2 peer-disabled:cursor-not-allowed peer-disabled:opacity-50">
+                        {mode === "manual" ? "Manual" : "Agent"}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                {enabled && !policy.agents_configured && (
+                  <p role="status" className="text-tertiary">
+                    Agent mode requires an active main agent key and a registered worker.
+                  </p>
+                )}
+                {defaultMode !== policy.default_mode && (
+                  <p role="status" className="text-secondary">
+                    {defaultMode === "agent"
+                      ? "Open work items using the project default will be queued for agents."
+                      : "Open work items using the project default will switch to manual and stop any active runs."}
+                  </p>
+                )}
+              </fieldset>
               <div className="flex flex-wrap items-center gap-3">
                 <Button type="submit" disabled={!dirty}>
                   <Save className="size-4" />
@@ -282,7 +321,7 @@ export function CoordinationProjectSettings({ workspaceSlug, projectId, canAdmin
         projectId={projectId}
         canAdmin={canAdmin}
         agents={agents}
-        onRefresh={refreshAgents}
+        onRefresh={() => Promise.all([refreshAgents(), refreshPolicy()])}
       />
     </div>
   );

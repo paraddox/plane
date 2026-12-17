@@ -51,6 +51,7 @@ def seed(owner_email, policy_project_id, output, *, repository, base_branch, sig
         project=project,
         defaults={
             "enabled": True,
+            "default_mode": "agent",
         },
     )
     path = Path(output)

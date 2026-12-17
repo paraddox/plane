@@ -135,6 +135,7 @@ def validate_live_run(run, *, assignment=False):
     ):
         raise PermissionDenied("The execution specification is no longer current.")
     if run.contract.status in (
+        WorkItemContract.Status.MANUAL,
         WorkItemContract.Status.DRAFT,
         WorkItemContract.Status.CANCELLED,
         WorkItemContract.Status.MERGED,

@@ -11,6 +11,7 @@ from django.utils import timezone
 from plane.utils.html_processor import strip_tags
 
 from .workspace import WorkspaceBaseModel
+from .coordination import TASK_MODE_CHOICES
 
 
 class DraftIssue(WorkspaceBaseModel):
@@ -48,6 +49,7 @@ class DraftIssue(WorkspaceBaseModel):
     description_stripped = models.TextField(blank=True, null=True)
     description_binary = models.BinaryField(null=True)
     requirements = models.TextField(blank=True, default="")
+    execution_mode = models.CharField(max_length=20, choices=TASK_MODE_CHOICES, default="inherit")
     definition_of_done = models.JSONField(default=list)
     release = models.ForeignKey("db.ProjectRelease", on_delete=models.SET_NULL, null=True, blank=True)
     priority = models.CharField(

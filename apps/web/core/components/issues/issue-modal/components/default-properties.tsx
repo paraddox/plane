@@ -27,6 +27,7 @@ import { StateDropdown } from "@/components/dropdowns/state/dropdown";
 import { ParentIssuesListModal } from "@/components/issues/parent-issues-list-modal";
 import { IssueLabelSelect } from "@/components/issues/select";
 import { TaskReleaseSelect } from "@/components/coordination/task-release-select";
+import { TaskExecutionSelect } from "@/components/coordination/task-execution-select";
 // helpers
 // hooks
 import { useProjectEstimates } from "@/hooks/store/estimates";
@@ -88,6 +89,25 @@ export const IssueDefaultProperties = observer(function IssueDefaultProperties(p
 
   return (
     <div className="flex flex-wrap items-center gap-2">
+      {projectId && (
+        <Controller
+          control={control}
+          name="execution_mode"
+          render={({ field: { value, onChange } }) => (
+            <div className="min-w-0 rounded border border-strong px-2">
+              <TaskExecutionSelect
+                workspaceSlug={workspaceSlug}
+                projectId={projectId}
+                value={value}
+                onChange={(mode) => {
+                  onChange(mode);
+                  handleFormChange();
+                }}
+              />
+            </div>
+          )}
+        />
+      )}
       {projectId && (
         <Controller
           control={control}

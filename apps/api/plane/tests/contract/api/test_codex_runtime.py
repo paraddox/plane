@@ -1685,6 +1685,29 @@ def test_early_completion_is_not_overwritten_by_late_turn_start_response(runtime
 
 
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("already_queued", [False, True])
+def test_ready_event_does_not_dispatch_after_manual_opt_out(runtime_case, execution, already_queued):
+    from plane.db.models import Issue
+
+    runtime, _, _, issue = runtime_case
+    _, human, project, *_ = execution
+    overseer = CodexThread.objects.create(
+        project=project, role="overseer", host_id="mac", runtime_id="local", state="idle"
+    )
+    other = Issue(project=project, name="Switch before dispatch", created_by=issue.created_by)
+    other.save(disable_auto_set_user=True)
+    if already_queued:
+        asyncio.run(runtime.collect_events())
+        assert overseer.commands.filter(state="queued").exists()
+    url = f"/api/workspaces/{project.workspace.slug}/projects/{project.pk}/issues/{other.pk}/"
+    response = human.patch(url, {"execution_mode": "manual", "expected_revision": 1}, format="json")
+    assert response.status_code == 200, response.data
+    asyncio.run(runtime.pump())
+    assert not overseer.commands.exclude(state="cancelled").exists()
+    runtime.clients["local"].request.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
 def test_duplicate_ready_events_queue_only_one_overseer_handoff(runtime_case):
     from django.db import transaction
     from plane.coordination.contracts import emit_event
