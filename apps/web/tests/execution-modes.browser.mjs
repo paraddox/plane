@@ -77,6 +77,36 @@ async function switchMode(item, mode, expected) {
   await expectMode(mode, expected === "agent");
 }
 
+async function checkImportedTaskPin() {
+  const url = issues + fixture.issue + "/";
+  const original = await (await context.request.get(url)).json();
+  await page.goto(list);
+  await page.locator(`#issue-${fixture.issue}`).click({ button: "right" });
+  await page
+    .locator('.pointer-events-auto > [data-context-menu="true"]')
+    .getByRole("button", { name: "Edit", exact: true })
+    .last()
+    .click();
+  const edit = page.getByRole("dialog");
+  await edit
+    .locator(".ProseMirror")
+    .getByText("Product requirements and acceptance criteria for agent delivery.")
+    .waitFor();
+  await edit.getByLabel("Execution mode", { exact: true }).selectOption("manual");
+  const patch = updated("PATCH", url);
+  await edit.getByRole("button", { name: "Update", exact: true }).click();
+  const response = await patch;
+  assert.equal(response.status(), 200);
+  const saved = await response.json();
+  assert.equal(saved.execution_mode, "manual");
+  assert.equal(saved.spec_revision, original.spec_revision);
+  const persisted = await (await context.request.get(url)).json();
+  assert.equal(persisted.description_html, original.description_html);
+  await page.goto(list + fixture.issue + "/");
+  await expectMode("manual", false);
+  await switchMode(original, "inherit", "manual");
+}
+
 async function checkMemberAccess(item) {
   const memberContext = await browser.newContext();
   try {
@@ -97,6 +127,7 @@ async function checkMemberAccess(item) {
 
 try {
   await setDefault("Manual");
+  await checkImportedTaskPin();
   const inherited = await create("Inherited work " + Date.now(), "inherit", "manual");
   await checkMemberAccess(inherited);
   const pinned = await create("Pinned work " + Date.now(), "manual", "manual");

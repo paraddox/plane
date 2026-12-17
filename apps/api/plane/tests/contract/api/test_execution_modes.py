@@ -1,4 +1,6 @@
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
 from plane.api.serializers.intake import IntakeIssueUpdateSerializer
@@ -362,6 +364,27 @@ def test_reopening_edited_cancelled_task_queues_current_revision_once(execution,
     issue.refresh_from_db()
     assert issue.coordination_contract.status == "ready"
     assert new_ready.get().spec_revision == issue.spec_revision
+
+
+def test_worker_decomposition_locks_project_before_task_like_project_mode_changes(execution):
+    _, _, _, issue, *_, prefix = execution
+    worker, _ = worker_client(execution, claim(execution))
+    with CaptureQueriesContext(connection) as queries:
+        response = worker.post(
+            prefix + f"work-items/{issue.pk}/children/",
+            {
+                "name": "Subtask",
+                "requirements": "Implement the header",
+                "definition_of_done": [{"description": "Header is visible"}],
+            },
+            format="json",
+        )
+    assert response.status_code == 201, response.data
+    # A project-wide rollout holds the advisory lock while waiting for inherited issue rows.
+    statements = [query["sql"] for query in queries]
+    project_lock = next(i for i, sql in enumerate(statements) if "pg_advisory_xact_lock(" in sql)
+    issue_lock = next(i for i, sql in enumerate(statements) if 'FROM "issues"' in sql and "FOR UPDATE" in sql)
+    assert project_lock < issue_lock
 
 
 @pytest.mark.parametrize("override", [False, True])

@@ -13,6 +13,7 @@ from plane.db.models import APIToken, AgentRun, FileAsset, Issue, RunChild, RunT
 from plane.utils.cycle_transfer_issues import transferable_cycle_issues
 from .contracts import CoordinationConflict
 from .execution import lock_execution_credential, locked_run, require_agent_access, validate_live_run
+from .modes import lock_project_modes
 
 
 TASK_VIEWS = {
@@ -365,6 +366,9 @@ def guard_coordination_mutation(view, request):
                     request._coordination_transfer_issue_ids = targets
                 enforce_coordination_access(request, token)
                 return handler(request, *args, **kwargs)
+            if getattr(view, "coordination_action", None) == "children":
+                # Issue creation needs the project lock. Take it before the parent row, as rollouts do.
+                lock_project_modes(token.project_id)
             run = locked_run(token.project, token.agent_run_id)
             lock_execution_credential(request, run)
             request._locked_coordination_run = run
