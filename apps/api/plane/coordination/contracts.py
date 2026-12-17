@@ -25,7 +25,7 @@ from plane.db.models import (
     WorkItemContract,
     WorkspaceMember,
 )
-from .modes import initial_status
+from .modes import agent_status, initial_status
 
 
 class CoordinationConflict(APIException):
@@ -132,6 +132,14 @@ def emit_event(project, kind, *, actor, issue=None, revision=None, payload=None)
     return event
 
 
+def emit_ready(contract, actor, issue):
+    if contract.status != "ready" or issue.is_draft or issue.archived_at:
+        return
+    if issue.state_id and issue.state.group in ("triage", "completed", "cancelled"):
+        return
+    emit_event(contract.project, "task.ready", actor=actor, issue=issue, revision=contract.spec_revision)
+
+
 @transaction.atomic
 def ensure_task_contract(issue):
     Issue.objects.select_for_update().get(pk=issue.pk)
@@ -151,8 +159,7 @@ def ensure_task_contract(issue):
     if contract.status == "manual":
         return contract
     emit_event(issue.project, "task.specification_created", actor=issue.created_by, issue=issue, revision=1)
-    if contract.status == "ready":
-        emit_event(issue.project, "task.ready", actor=issue.created_by, issue=issue, revision=1)
+    emit_ready(contract, issue.created_by, issue)
     return contract
 
 
@@ -253,9 +260,7 @@ def switch_execution(request, contract, status):
     contract.spec_revision += 1
     contract.save()
     if status == "ready":
-        emit_event(
-            contract.project, "task.ready", actor=request.user, issue=contract.issue, revision=contract.spec_revision
-        )
+        emit_ready(contract, request.user, contract.issue)
     return True
 
 
@@ -292,7 +297,7 @@ def edit_contract(request, issue, contract, data, *, material_change=False, mode
         if contract.status == "manual":
             contract.save()
             return contract, False
-        contract.status = WorkItemContract.Status.READY
+        contract.status = agent_status(issue)
         stale_runs = AgentRun.objects.select_for_update().filter(contract=contract, status="active")
         for run in stale_runs:
             if run.handed_off_at:
@@ -324,8 +329,7 @@ def edit_contract(request, issue, contract, data, *, material_change=False, mode
         issue=issue,
         revision=contract.spec_revision,
     )
-    if contract.status == WorkItemContract.Status.READY:
-        emit_event(project, "task.ready", actor=request.user, issue=issue, revision=contract.spec_revision)
+    emit_ready(contract, request.user, issue)
     return contract, created
 
 

@@ -14,7 +14,7 @@ from .contracts import (
     CoordinationConflict,
     CriterionSerializer,
     edit_contract,
-    emit_event,
+    emit_ready,
     ensure_task_contract,
     require_editor,
     require_human,
@@ -150,6 +150,7 @@ class TaskFieldsSerializer(TaskIntentSerializer):
             and issue.state_id
             and issue.state.group in ("backlog", "unstarted", "started")
         ):
+            contract.issue = issue
             switch_execution(request, contract, initial_status(issue))
         if (
             contract
@@ -165,7 +166,7 @@ class TaskFieldsSerializer(TaskIntentSerializer):
         ):
             contract.status = "ready"
             contract.save(update_fields=["status", "updated_at"])
-            emit_event(issue.project, "task.ready", actor=request.user, issue=issue, revision=contract.spec_revision)
+            emit_ready(contract, request.user, issue)
         issue._state.fields_cache.pop("coordination_contract", None)
         if contract and contract.status != "manual" and state is not None and state.group == "cancelled":
             from .execution import cancel_execution

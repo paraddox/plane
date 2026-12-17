@@ -60,9 +60,28 @@ test("task selector distinguishes inheritance from both overrides and gates unco
   const render = (value) => renderToStaticMarkup(createElement(module.TaskExecutionSelect, { projectId: "p", value }));
   assert.match(render(), /value="inherit" selected="">Default: Manual/);
   assert.match(render(), /value="agent" disabled/);
+  assert.match(render("agent"), /Agent mode is unavailable in this project/);
   policy.agents_configured = true;
   assert.match(render("agent"), /value="agent" selected="">Agent/);
   policy.default_mode = "agent";
   assert.match(render("inherit"), /value="inherit" selected="">Default: Agent/);
   assert.match(render("manual"), /value="manual" selected="">Manual/);
+});
+
+test("changing the creation project preserves execution overrides, not the previous project's release", () => {
+  const reset = readFileSync(new URL("../../../packages/utils/src/work-item/modal.ts", import.meta.url), "utf8");
+  const compiled = ts.transpileModule(reset, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+  const module = {};
+  const imports = { "@plane/constants": { DEFAULT_WORK_ITEM_FORM_VALUES: { release_id: null } }, "lodash-es": {} };
+  runInNewContext(compiled.outputText, { exports: module, require: (name) => imports[name] ?? require(name) });
+  for (const mode of ["manual", "agent", "inherit"]) {
+    const resetData = module.getUpdateFormDataForReset("new", {
+      project_id: "old",
+      execution_mode: mode,
+      release_id: "old-release",
+    });
+    assert.equal(resetData.execution_mode, mode);
+    assert.equal(resetData.release_id, null);
+    assert.equal(resetData.project_id, "new");
+  }
 });

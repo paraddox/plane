@@ -76,6 +76,10 @@ def initial_status(issue, *, check_setup=False):
             require_setup(policy)
     if mode == "manual":
         return WorkItemContract.Status.MANUAL
+    return agent_status(issue)
+
+
+def agent_status(issue):
     if issue.is_draft:
         return WorkItemContract.Status.DRAFT
     if issue.state_id and issue.state.group == "cancelled":
@@ -98,7 +102,7 @@ def apply_project_default(request, policy):
         WorkItemContract.objects.select_for_update(of=("self",))
         .filter(project=policy.project, issue_id__in=ids, issue__archived_at__isnull=True)
         .exclude(issue__state__group__in=["completed", "cancelled"])
-        .select_related("issue", "project")
+        .select_related("issue__state", "project")
         .order_by("issue_id")
     )
     if policy.default_mode == "agent":
@@ -106,7 +110,5 @@ def apply_project_default(request, policy):
     else:
         contracts = contracts.exclude(status__in=["manual", "merged"])
     for contract in contracts:
-        status = "manual"
-        if policy.default_mode == "agent":
-            status = "draft" if contract.issue.is_draft else "ready"
+        status = agent_status(contract.issue) if policy.default_mode == "agent" else "manual"
         switch_execution(request, contract, status)

@@ -1,10 +1,14 @@
 import pytest
 from rest_framework.test import APIClient
 
+from plane.api.serializers.intake import IntakeIssueUpdateSerializer
+from plane.app.serializers.intake import IntakeIssueSerializer
 from plane.db.models import (
     AgentRun,
     APIToken,
     CoordinationEvent,
+    Intake,
+    IntakeIssue,
     Issue,
     Project,
     ProjectMember,
@@ -264,3 +268,76 @@ def test_opt_out_and_finish_in_one_edit_does_not_cancel_worker_on_stale_input(ex
     assert issue.requirements == "Handled offline" and issue.spec_revision == 2
     assert AgentRun.objects.get(pk=run_id).status == "cancelled"
     assert not APIToken.objects.get(pk=grant.data["id"]).is_active
+
+
+def pending_intake(project, create_user, mode="inherit"):
+    triage = State.objects.create(project=project, name="Triage", group="triage", color="#777777")
+    issue = Issue(project=project, name="Request", created_by=create_user, state=triage, execution_mode=mode)
+    issue.save(disable_auto_set_user=True)
+    intake = Intake.objects.create(project=project, name="Intake")
+    return IntakeIssue.objects.create(project=project, issue=issue, intake=intake)
+
+
+@pytest.mark.parametrize("serializer", [IntakeIssueSerializer, IntakeIssueUpdateSerializer])
+@pytest.mark.parametrize("mode,rollout", [("inherit", False), ("inherit", True), ("manual", True)])
+def test_intake_dispatches_only_on_acceptance(execution, create_user, serializer, mode, rollout):
+    project = execution[2]
+    if rollout:
+        policy(execution, "manual")
+    item = pending_intake(project, create_user, mode)
+    issue = item.issue
+    if rollout:
+        policy(execution, "agent")
+    ready = CoordinationEvent.objects.filter(issue=issue, kind="task.ready")
+    assert not ready.exists()
+    for _ in range(2):
+        accepted = serializer(item, data={"status": 1}, partial=True)
+        accepted.is_valid(raise_exception=True)
+        accepted.save()
+    issue.refresh_from_db()
+    assert issue.state.default
+    if mode == "manual":
+        assert not ready.exists()
+    else:
+        assert ready.get().spec_revision == issue.spec_revision
+
+
+@pytest.mark.parametrize("serializer", [IntakeIssueSerializer, IntakeIssueUpdateSerializer])
+def test_accepting_intake_preserves_a_concurrent_manual_override(execution, create_user, serializer):
+    _, human, project, *_ = execution
+    item = pending_intake(project, create_user)
+    issue = item.issue
+    accepted = serializer(item, data={"status": 1}, partial=True)
+    accepted.is_valid(raise_exception=True)
+    response = human.patch(
+        tasks(project).replace("/issues/", "/intake-issues/") + f"{issue.pk}/",
+        {"issue": {"execution_mode": "manual", "expected_revision": issue.spec_revision}},
+        format="json",
+    )
+    assert response.status_code == 200, response.data
+    accepted.save()
+    issue.refresh_from_db()
+    assert issue.execution_mode == issue.effective_execution_mode == "manual"
+    assert not CoordinationEvent.objects.filter(issue=issue, kind="task.ready").exists()
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_reopening_edited_cancelled_task_queues_current_revision_once(execution, combined):
+    _, human, project, *_ = execution
+    cancelled = State.objects.create(project=project, name="Cancelled", group="cancelled", color="#777777")
+    todo = State.objects.get(project=project, default=True)
+    issue = create(human, project)
+    url = tasks(project) + f"{issue.pk}/"
+    assert human.patch(url, {"state_id": str(cancelled.pk)}, format="json").status_code == 200
+    new_ready = CoordinationEvent.objects.filter(issue=issue, kind="task.ready", spec_revision__gt=1)
+    edit = {"description_html": "<p>Change requested</p>"}
+    if not combined:
+        assert human.patch(url, edit, format="json").status_code == 200
+        assert WorkItemContract.objects.get(issue=issue).status == "cancelled"
+        assert not new_ready.exists()
+        edit = {}
+    response = human.patch(url, {**edit, "state_id": str(todo.pk)}, format="json")
+    assert response.status_code == 200, response.data
+    issue.refresh_from_db()
+    assert issue.coordination_contract.status == "ready"
+    assert new_ready.get().spec_revision == issue.spec_revision

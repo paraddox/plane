@@ -37,6 +37,11 @@ export function TaskExecutionSelect({ workspaceSlug, projectId, value, effective
           Agent
         </option>
       </select>
+      {value === "agent" && policy && !available && !error && (
+        <p role="status" className="break-words text-secondary">
+          Agent mode is unavailable in this project.
+        </p>
+      )}
       {error && (
         <p role="alert" className="break-words text-danger-primary">
           {coordinationError(error)}

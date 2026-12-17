@@ -310,7 +310,11 @@ class Issue(ProjectBaseModel):
                     from plane.coordination.changes import emit_task_change
 
                     emit_task_change(
-                        self.pk, "task.updated", actor=self.updated_by, payload={"changed_fields": changed}
+                        self.pk,
+                        "task.updated",
+                        actor=self.updated_by,
+                        payload={"changed_fields": changed},
+                        previous_state_id=previous["state_id"] if "state_id" in changed else None,
                     )
 
     def __str__(self):
