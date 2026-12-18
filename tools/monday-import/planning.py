@@ -161,6 +161,7 @@ class CommentHTML(HTMLParser):
         self.parts = []
         self.has_content = False
         self.link = None
+        self.linked_images = []
         self.file_link = None
 
     def attachment(self, key):
@@ -187,7 +188,12 @@ class CommentHTML(HTMLParser):
             attrs = dict(attrs)
             asset = attrs.get("data-asset_id")
             if asset in self.names:
-                self.parts.append(f"[Attachment: {self.attachment(asset)}]")
+                attachment = f"[Attachment: {self.attachment(asset)}]"
+                # The image and its enclosing link can point to different destinations.
+                if tag == "img" and self.link is not None:
+                    self.linked_images.append(f" {attachment}")
+                else:
+                    self.parts.append(attachment)
                 self.referenced.add(asset)
                 self.has_content = True
                 if tag == "a":
@@ -211,9 +217,16 @@ class CommentHTML(HTMLParser):
                     self.parts.append(escape(self.link))
                     self.has_content = True
                 self.parts.append("</a>")
+                self.parts.extend(self.linked_images)
+                self.linked_images.clear()
             self.link = self.file_link = None
         elif tag in self.tags and tag != "br" and not self.file_link:
             self.parts.append(f"</{tag}>")
+
+    def close(self):
+        super().close()
+        if self.link is not None:
+            self.handle_endtag("a")
 
 
 def attachment_files(data):

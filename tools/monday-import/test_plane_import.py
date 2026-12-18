@@ -22,8 +22,12 @@ from plane.db.models import (
     Issue,
     IssueAssignee,
     IssueComment,
+    IssueLabel,
+    IssueRelation,
     IssueType,
+    Label,
     Module,
+    ModuleIssue,
     Notification,
     Profile,
     Project,
@@ -217,6 +221,47 @@ class PlaneImportTests(TransactionTestCase):
         with self.assertRaisesRegex(ImportProblem, "Comment mismatch"):
             self.invoke("verify")
 
+    def test_verify_requires_original_parents_even_when_external_ids_are_null(self):
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        owner = self.project.workspace.owner
+        issue = Issue.objects.get(external_id="100")
+        local = destination.make(Issue, self.project, owner, name="Local item")
+        Issue.objects.filter(pk=issue.pk).update(parent=local)
+        with self.assertRaisesRegex(ImportProblem, "Work item mismatch"):
+            self.invoke("verify")
+        Issue.objects.filter(pk=issue.pk).update(parent=None)
+        comment = destination.make(
+            IssueComment, self.project, owner, actor=owner, issue=issue, comment_html="<p>Local</p>"
+        )
+        IssueComment.objects.filter(external_id="400").update(parent=comment)
+        with self.assertRaisesRegex(ImportProblem, "Comment mismatch"):
+            self.invoke("verify")
+
+    def test_verify_does_not_match_links_by_external_id_from_another_source(self):
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        owner = self.project.workspace.owner
+        for model, link, field, key in (
+            (Module, ModuleIssue, "module", "g"),
+            (Label, IssueLabel, "label", "33"),
+            (Issue, IssueRelation, "related_issue", "101"),
+        ):
+            with self.subTest(field=field):
+                original = model.objects.get(external_id=key)
+                other = destination.make(
+                    model, self.project, owner, name="Other", external_source="other", external_id=key
+                )
+                links = link.objects.filter(issue__external_id="100")
+                links.update(**{field: other})
+                with self.assertRaisesRegex(ImportProblem, "Metadata mismatch|Relationship mismatch"):
+                    self.invoke("verify")
+                links.update(**{field: original})
+
+    def test_verify_rejects_an_imported_item_missing_from_the_active_board(self):
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        Issue.objects.filter(external_id="100").update(archived_at=timezone.now().date())
+        with self.assertRaisesRegex(ImportProblem, "Work item"):
+            self.invoke("verify")
+
     def test_unmapped_people_and_overexposure_are_blocked(self):
         ProjectMember.objects.filter(project=self.project, member__email="writer@example.org").update(is_active=False)
         self.plan["rows"][0]["state"] = "Waiting"
@@ -401,6 +446,32 @@ class AccountImportTests(TransactionTestCase):
         with self.assertRaisesRegex(ImportProblem, "Invalid activation receipt"):
             self.refresh()
         self.assertFalse((self.folder / "new.json").exists())
+
+    def test_refresh_skips_changed_members_without_blocking_eligible_teammates(self):
+        self.activate(self.check())
+        author = User.objects.filter(pk=self.author.pk)
+        project_membership = ProjectMember.objects.filter(member=self.author)
+        for records, changes, undo in (
+            (author, {"is_active": False}, {"is_active": True}),
+            (author, {"email": "changed@example.org"}, {"email": "owner@example.org"}),
+            (project_membership, {"is_active": False}, {"is_active": True}),
+            (project_membership, {"role": ROLE.ADMIN.value}, {"role": ROLE.MEMBER.value}),
+        ):
+            with self.subTest(changes=changes):
+                records.update(**changes)
+                try:
+                    result = self.refresh()
+                    self.assertEqual((result["links"], result["skipped"]), (1, 1))
+                    links = read(self.folder / "new.json")["accounts"]
+                    self.assertEqual([link["email"] for link in links], ["writer@example.org"])
+                finally:
+                    records.update(**undo)
+                    (self.folder / "new.json").unlink(missing_ok=True)
+        User.objects.filter(pk__in=[self.author.pk, self.writer.pk]).update(is_active=False)
+        result = self.refresh()
+        self.assertEqual((result["links"], result["skipped"]), (0, 2))
+        self.assertFalse((self.folder / "new.json").exists())
+        self.assertFalse(mail.outbox)
 
     def test_setup_requires_a_stable_signing_key_and_usable_password_login(self):
         with patch.dict("os.environ", SECRET_KEY=""), self.assertRaisesRegex(ImportProblem, "SECRET_KEY"):

@@ -206,9 +206,11 @@ original signed receipt in the JSON and choose a new output filename:
 account_import refresh-activations /private/activation-links.json --output /private/new-links.json
 ```
 
-Refresh is read-only in Plane. It skips anyone who has set a password or signed in. Previous
-links can still work until expiry or first successful password setup. Delete the private files
-after everyone has joined.
+Refresh is read-only in Plane. It reports how many recipients it skipped: people who have set
+a password or signed in, or whose account, address or memberships no longer qualify. A skipped
+recipient does not block the rest. No file is written when nobody qualifies. Previous links
+can still work until expiry or first successful password setup. Delete the private files after
+everyone has joined.
 
 ## Tests and source contracts
 

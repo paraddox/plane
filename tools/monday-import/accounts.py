@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections import defaultdict
 from datetime import timedelta
 from urllib.parse import urlencode, urlsplit
 
@@ -11,7 +12,6 @@ from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import connection, transaction
-from django.db.models import Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from plane.authentication.utils.host import base_host
@@ -44,39 +44,40 @@ def site():
 
 
 def pending(project, expected, *, converting=False, lock=False):
-    users = User.objects.filter(pk__in=expected).order_by("pk")
+    users = User.objects.filter(
+        pk__in=expected,
+        is_active=True,
+        is_bot=False,
+        is_staff=False,
+        is_superuser=False,
+        is_managed=False,
+        is_email_verified=False,
+        is_password_autoset=False,
+        masked_at__isnull=True,
+        profile__isnull=False,
+        instance_owner__isnull=True,
+        owner_workspace__isnull=True,
+        accounts__isnull=True,
+    ).order_by("pk")
     if lock:
-        users = users.select_for_update()
-    members = []
-    for user in users:
-        if user.has_usable_password() or user.last_login or user.last_login_time:
-            require(not converting, "A placeholder already has sign-in history or a password")
-            continue
-        require(
-            user.email == expected[str(user.pk)]
-            and user.is_active
-            and not (user.is_bot or user.is_staff or user.is_superuser or user.is_managed or user.is_email_verified)
-            and not user.is_password_autoset
-            and not user.masked_at,
-            "Account no longer matches an unclaimed placeholder",
-        )
-        members.append(user)
-    require(len(users) == len(expected), "Missing imported account")
-    ids = {u.pk for u in members}
-    require(
-        not User.objects.filter(Q(instance_owner__isnull=False) | Q(accounts__isnull=False), pk__in=ids).exists()
-        and Profile.objects.filter(user_id__in=ids).count() == len(ids),
-        "Expected ordinary members with profiles and no linked logins",
-    )
+        users = users.select_for_update(of=("self",))
+    # Conversion must cover the entire reviewed batch. Refresh only covers still-eligible recipients.
+    members = [u for u in users if u.email == expected[str(u.pk)]]
+    require(not converting or len(members) == len(expected), "Missing or ineligible placeholder account")
+    members = [u for u in members if not (u.has_usable_password() or u.last_login or u.last_login_time)]
+    require(not converting or len(members) == len(expected), "A placeholder already has sign-in history or a password")
     for model, field, target in (
         (WorkspaceMember, "workspace_id", project.workspace_id),
         (ProjectMember, "project_id", project.pk),
     ):
-        memberships = model.objects.filter(member_id__in=ids, is_active=True)
+        memberships = model.objects.filter(member__in=members, is_active=True)
         if lock:
             memberships = memberships.select_for_update()
-        actual = set(memberships.values_list("member_id", field, "role"))
-        require(actual == {(pk, target, ROLE.MEMBER.value) for pk in ids}, "Unexpected membership or role")
+        actual = defaultdict(set)
+        for member_id, target_id, role in memberships.values_list("member_id", field, "role"):
+            actual[member_id].add((target_id, role))
+        members = [u for u in members if actual[u.pk] == {(target, ROLE.MEMBER.value)}]
+        require(not converting or len(members) == len(expected), "Unexpected membership or role")
     return members
 
 
@@ -166,6 +167,7 @@ def refresh(previous, output):
         project = Project.objects.filter(pk=receipt["project"], archived_at=None, workspace__deleted_at=None).first()
         require(project, "Activation project is missing or archived")
         members = pending(project, receipt["users"])
+        skipped = len(receipt["users"]) - len(members)
         if not members:
-            return {"status": "already claimed", "links": 0}
-        return {"status": "refreshed", **save_links(output, site(), project, members)}
+            return {"status": "no eligible accounts", "links": 0, "skipped": skipped}
+        return {"status": "refreshed", "skipped": skipped, **save_links(output, site(), project, members)}

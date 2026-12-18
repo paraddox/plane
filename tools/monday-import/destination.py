@@ -342,6 +342,11 @@ class Destination:
         def records(model):
             return model.objects.filter(project=project, external_source=self.source)
 
+        def indexed(query, expected, kind):
+            entries = {obj.external_id: obj for obj in query}
+            require(len(query) == len(entries) and entries.keys() == expected, f"{kind} IDs or count mismatch")
+            return entries
+
         def dates(obj, row):
             return all(
                 not row.get(k) or getattr(obj, k) == datetime.fromisoformat(row[k])
@@ -351,23 +356,29 @@ class Destination:
         def pairs(model, field):
             result = defaultdict(set)
             for key, value in model.objects.filter(project=project, issue__external_source=self.source).values_list(
-                "issue__external_id", field
+                "issue_id", field
             ):
                 result[key].add(value)
             return result
 
-        modules = {key: name for key, name in self.plan["modules"].items() if name}
-        require(dict(records(Module).values_list("external_id", "name")) == modules, "Module mismatch")
+        # External IDs are only unique within a source. Compare links using the imported Plane IDs.
+        names = {key: name for key, name in self.plan["modules"].items() if name}
+        modules = indexed(records(Module), names.keys(), "Module")
+        require(all(modules[key].name == name for key, name in names.items()), "Module mismatch")
+        labels = indexed(records(Label), self.plan["labels"].keys(), "Label")
         require(
-            dict(records(Label).values_list("external_id", "name"))
-            == {key: tag["name"] for key, tag in self.plan["labels"].items()},
+            all(
+                labels[key].name == tag["name"] and labels[key].color == tag["color"]
+                for key, tag in self.plan["labels"].items()
+            ),
             "Label mismatch",
         )
-        issues = {i.external_id: i for i in records(Issue).select_related("parent", "coordination_contract")}
-        require(len(issues) == len(rows) == records(Issue).count(), "Work item count mismatch")
+        issues = indexed(
+            records(Issue).select_related("coordination_contract"), {row["id"] for row in rows}, "Work item"
+        )
         assignments = pairs(IssueAssignee, "assignee_id")
-        tags = pairs(IssueLabel, "label__external_id")
-        groups = pairs(ModuleIssue, "module__external_id")
+        tags = pairs(IssueLabel, "label_id")
+        groups = pairs(ModuleIssue, "module_id")
         links = pairs(IssueLink, "url")
         attachments = defaultdict(dict)
         files = {(row["id"], key) for row in rows for key in row["files"]}
@@ -390,18 +401,19 @@ class Destination:
             if check_bytes:
                 self.check_bytes(asset.asset.name, asset.external_id)
         require(not files, "Missing attachments")
-        comments = {c.external_id: c for c in records(IssueComment).select_related("parent", "description")}
-        require(
-            len(comments) == records(IssueComment).count() == self.plan["report"]["counts"]["comments"],
-            "Comment count mismatch",
+        comments = indexed(
+            records(IssueComment).select_related("description"),
+            {post["id"] for row in rows for post in row["comments"]},
+            "Comment",
         )
         for row in rows:
             key = row["id"]
-            issue = issues.get(key)
+            issue = issues[key]
             state = self.state(row)
             completion = row.get("completed_at") if state.group == "completed" else None
             require(
-                issue
+                not issue.is_draft
+                and issue.archived_at is None
                 and issue.name == row["name"]
                 and issue.state_id == state.pk
                 and issue.completed_at == (datetime.fromisoformat(completion) if completion else None)
@@ -409,7 +421,7 @@ class Destination:
                 and issue.created_by_id == self.user(row["author"]).pk
                 and issue.priority == row.get("priority", "none")
                 and dates(issue, row)
-                and (issue.parent.external_id if issue.parent else None) == row["parent"]
+                and issue.parent_id == (issues[row["parent"]].pk if row["parent"] else None)
                 and (issue.start_date.isoformat() if issue.start_date else None) == row.get("start_date")
                 and (issue.target_date.isoformat() if issue.target_date else None) == row.get("target_date"),
                 f"Work item mismatch: {key}",
@@ -423,29 +435,29 @@ class Destination:
                 f"Unexpected agent mode or owner on {key}",
             )
             require(
-                assignments[key] == {self.user(email).pk for email in row["assignees"]}
-                and tags[key] == set(row["labels"])
-                and links[key] == {row["url"]}
-                and groups[key] == ({row["group"]} if row["group"] in modules else set()),
+                assignments[issue.pk] == {self.user(email).pk for email in row["assignees"]}
+                and tags[issue.pk] == {labels[tag].pk for tag in row["labels"]}
+                and links[issue.pk] == {row["url"]}
+                and groups[issue.pk] == ({modules[row["group"]].pk} if row["group"] in modules else set()),
                 f"Metadata mismatch: {key}",
             )
             for post in row["comments"]:
-                comment = comments.get(post["id"])
+                comment = comments[post["id"]]
                 require(
-                    comment
-                    and comment.issue_id == issue.pk
+                    comment.issue_id == issue.pk
                     and comment.comment_html == linked_comment(post, attachments[key])
                     and comment.description_id
                     and comment.description.description_html == comment.comment_html
-                    and comment.actor_id == self.user(post["author"]).pk
+                    and comment.created_by_id == comment.actor_id == self.user(post["author"]).pk
                     and dates(comment, post)
-                    and (comment.parent.external_id if comment.parent else None) == post["parent"],
+                    and comment.parent_id == (comments[post["parent"]].pk if post["parent"] else None),
                     f"Comment mismatch: {post['id']}",
                 )
         actual = IssueRelation.objects.filter(project=project, issue__external_source=self.source).values_list(
-            "issue__external_id", "related_issue__external_id", "relation_type"
+            "issue_id", "related_issue_id", "relation_type"
         )
-        require(sorted(actual) == self.plan["relations"], "Relationship mismatch")
+        expected = [(issues[a].pk, issues[b].pk, kind) for a, b, kind in self.plan["relations"]]
+        require(sorted(actual) == sorted(expected), "Relationship mismatch")
         require(
             not CoordinationEvent.objects.filter(project=project, issue__external_source=self.source).exists(),
             "Unexpected coordination events",

@@ -240,6 +240,22 @@ class MigrationTests(unittest.TestCase):
         self.assertIn("Test log", html)
         self.assertIn(ASSET["name"], html)
 
+    def test_linked_images_keep_both_destinations_without_nesting_anchors(self):
+        data = capture(fetch, "42")
+        update = data["items"][0]["updates"][0]
+        for caption in ("", "Read the report"):
+            with self.subTest(caption=caption):
+                update.update(
+                    body=f'<p><a href="https://example.org/report">{caption}<img data-asset_id="900" src="https://example.org/preview"></a></p>',
+                    assets=[ASSET],
+                )
+                post = build_plan(data, mapping(data))["rows"][0]["comments"][0]
+                self.assertEqual(
+                    linked_comment(post, {"900": "/files/900/"}),
+                    f'<p><a href="https://example.org/report">{caption or "https://example.org/report"}</a>'
+                    ' [Attachment: <a href="/files/900/">note.txt</a>]</p>',
+                )
+
     def test_resume_download_and_tamper_detection(self):
         with self.assertRaises(OSError):
             snapshot(self.folder, "42", fetch, lambda *_: (_ for _ in ()).throw(OSError("offline")))
