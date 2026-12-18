@@ -63,7 +63,8 @@ Edit **only** `mapping.json`, then repeat `plan`. A nonzero exit means blocked o
 Reconcile top-level and total counts against Monday. Counts for work items include children;
 comments include replies. Review warnings, state distribution, unstructured columns and preview
 content, especially for custom statuses and calculated values. Review the destination project
-membership separately; the tool never creates accounts, grants access or sends invitations.
+membership separately. The board load never creates accounts, grants access or sends invitations.
+Step 4 optionally enables password setup for existing imported placeholders.
 
 | Mapping           | Behavior                                                                                                                                                                                                                                                                                                                                             |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -137,7 +138,7 @@ plane_import check
 file limits and report. It doesn't test storage writes. Resolve blockers and run it again.
 The digest binds the converted plan, asset hashes, project identity and visibility, membership
 and states. Concurrent loads of the same board into one workspace are refused. **Only
-`apply` writes**. Use the reviewed digest manually, never pipe it automatically.
+`apply` writes board data**. Use the reviewed digest manually, never pipe it automatically.
 
 ```sh
 plane_import apply --confirm REPLACE_WITH_REVIEWED_DIGEST
@@ -158,6 +159,56 @@ rerun. For production, back up Plane's database and storage together, freeze sou
 take a fresh snapshot, recheck mappings and repeat the approved workflow. Review representative
 tasks, dates, attachments, open/completed counts and user access in the UI before switching over.
 Keep the source and backups until signoff; remove the private staging data when no longer needed.
+
+## 4. Optional: convert existing placeholder members
+
+Use this **after** verifying the board, before people start editing it. Keep the mapping used to
+load it: `users` must point to `monday-<person ID>@plane.invalid` for the placeholders. The tool
+checks the account names and IDs against the snapshot, uses only its Monday emails, and refuses
+missing addresses, collisions, other domains, privileged or previously used accounts and members
+of other projects. Ordinary email mappings and text-only attributions are not converted.
+
+Check the app origin and password-login settings first. Use the running API's environment,
+including the same persistent `SECRET_KEY`. The app URL must be HTTPS or a local test origin.
+Loopback links only work on the machine running Plane. Generate links on the intended deployment,
+not against another copy of its data. No email or invitation is sent.
+
+```sh
+DOMAIN=example.org
+PRIVATE="$HOME/plane-migration/activation"
+mkdir -m 700 "$PRIVATE"
+plane_import check-accounts --email-domain "$DOMAIN"
+
+# Only after reviewing the target, count, source addresses, site and digest:
+account_import() {
+  docker compose --env-file "$PLANE_ENV" -f docker-compose.prod.yml run --rm --no-deps \
+    -e DJANGO_SETTINGS_MODULE=plane.settings.production -e ENABLE_READ_REPLICA=0 -e PYTHONPATH=/code \
+    -v "$PWD/tools/monday-import:/importer:ro" -v "$DATA:/snapshot:ro" -v "$PRIVATE:/private" \
+    api python -B /importer/migrate.py "$@"
+}
+account_import activate-accounts /snapshot --workspace "$WORKSPACE" --project "$PROJECT" \
+  --operator "$OPERATOR" --email-domain "$DOMAIN" --confirm REPLACE_WITH_ACCOUNT_DIGEST \
+  --output /private/activation-links.json
+```
+
+Conversion preserves user IDs, names, roles and history. Members land in their existing workspace
+after sign-in. No password is assigned or email marked verified. A file creation or write failure
+rolls back the batch; files are never overwritten. After a crash, check the database before using
+any file. To re-run `verify`, use the reviewed mapping with only the converted members' addresses
+changed to their Monday emails. Do not re-run the board load.
+
+Keep the JSON private. **Send only the matching `activation_url` to each person**, never the
+whole file. Open it signed out, set a password, then sign in with the Monday address. Plane's
+password reset timeout applies; the file records the UTC expiry. To get fresh links, keep the
+original signed receipt in the JSON and choose a new output filename:
+
+```sh
+account_import refresh-activations /private/activation-links.json --output /private/new-links.json
+```
+
+Refresh is read-only in Plane. It skips anyone who has set a password or signed in. Previous
+links can still work until expiry or first successful password setup. Delete the private files
+after everyone has joined.
 
 ## Tests and source contracts
 

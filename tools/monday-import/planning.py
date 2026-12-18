@@ -530,10 +530,27 @@ def build_plan(data, config):
     }
 
 
-def load_plan(folder):
+def load_plan(folder, *, include_accounts=False):
     data = read(folder / "snapshot.json")
     require(not (folder / "files").is_symlink(), "Invalid asset directory")
     for key, asset in data["files"].items():
         path = folder / "files" / number(key)
         require(checksum(path) == asset["sha256"] and path.stat().st_size == asset["file_size"], f"Damaged asset {key}")
-    return build_plan(data, read(folder / "mapping.json"))
+    config = read(folder / "mapping.json")
+    plan = build_plan(data, config)
+    if include_accounts:
+        # Only identities actually used for authorship or assignment can be converted.
+        used = set()
+        for row in plan["rows"]:
+            used.update([row["author"], *row["assignees"], *(post["author"] for post in row["comments"])])
+        accounts = {}
+        for key, email in config["users"].items():
+            if not email or not email.lower().endswith("@plane.invalid"):
+                continue
+            require(email == f"monday-{number(key)}@plane.invalid" and email in used, f"Unexpected placeholder {key}")
+            person = data["users"].get(key)
+            require(person and person["id"] == key, f"Missing Monday identity {key}")
+            accounts[email] = person
+        require(accounts, "No imported placeholders in this mapping")
+        plan["accounts"] = accounts
+    return plan

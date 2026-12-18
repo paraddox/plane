@@ -335,7 +335,7 @@ class Destination:
                 relation_type=kind,
             )
 
-    def verify(self, *, uploaded=False):
+    def verify(self, *, check_bytes=True):
         rows = self.plan["rows"]
         project = self.project
 
@@ -387,7 +387,7 @@ class Destination:
             )
             files.remove(pair)
             attachments[asset.issue.external_id][asset.external_id] = asset.asset_url
-            if not uploaded:
+            if check_bytes:
                 self.check_bytes(asset.asset.name, asset.external_id)
         require(not files, "Missing attachments")
         comments = {c.external_id: c for c in records(IssueComment).select_related("parent", "description")}
@@ -455,19 +455,25 @@ class Destination:
 def run(args, plan):
     require(not plan["report"]["blockers"], "Fix the blockers reported by plan before targeting Plane")
     require(not settings.DATABASE_ROUTERS, "Disable read replicas for the one-shot process (ENABLE_READ_REPLICA=0)")
-    writing = args.command == "apply"
-    verifying = args.command == "verify"
+    accounts = args.command in ("check-accounts", "activate-accounts")
+    writing = args.command in ("apply", "activate-accounts")
+    verifying = args.command == "verify" or accounts
     with transaction.atomic(durable=True):
         if not writing:
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
         target = Destination(plan, args.workspace, args.project, args.operator, writing=writing, verifying=verifying)
+        if accounts:
+            from accounts import convert
+
+            target.verify(check_bytes=False)
+            return convert(args, target)
         result = {"target": target.identity, "report": plan["report"]}
         if writing:
             require(target.digest == args.confirm, "Plan or target changed. Run check again and review its digest")
             try:
                 target.write(args.folder)
-                target.verify(uploaded=True)
+                target.verify(check_bytes=False)
             except BaseException:
                 # The transaction has not reached COMMIT. Never remove blobs after an uncertain commit.
                 target.rollback_files()

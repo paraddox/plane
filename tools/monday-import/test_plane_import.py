@@ -1,35 +1,48 @@
 """Run with Django's test runner, not against a working Plane database."""
 
 import io
+import json
+import secrets
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import destination
+from django.conf import settings
+from django.contrib.auth.tokens import PasswordResetTokenGenerator
+from django.core import mail
 from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
-from migrate import parser
+from django.utils import timezone
+from django.utils.http import urlsafe_base64_decode
+from migrate import execute, parser
 from plane.db.models import (
     FileAsset,
     Issue,
+    IssueAssignee,
     IssueComment,
     IssueType,
     Module,
     Notification,
+    Profile,
     Project,
     ProjectExecutionPolicy,
     ProjectMember,
+    ProjectMemberInvite,
     State,
     User,
     WorkItemContract,
     Workspace,
     WorkspaceMember,
+    WorkspaceMemberInvite,
 )
 from plane.db.models.coordination import CoordinationEvent
 from plane.db.models.issue_type import ProjectIssueType
 from plane.db.models.project import ROLE, ProjectNetwork
 from plane.db.models.state import DEFAULT_STATES
-from source import ImportProblem
+from plane.license.models import Instance
+from source import ImportProblem, read
 from test_migration import CONTENTS, pilot
 
 
@@ -227,3 +240,175 @@ class PlaneImportTests(TransactionTestCase):
         self.assertEqual(self.storage.objects, {"existing": b"preserve"})
         self.invoke("apply", "--confirm", proof["confirm"])
         self.assertEqual(Issue.objects.count(), 2)
+
+
+@override_settings(WEB_URL="http://localhost", APP_BASE_URL=None)
+class AccountImportTests(TransactionTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", SECRET_KEY=settings.SECRET_KEY, ENABLE_EMAIL_PASSWORD="1"))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.output = self.folder / "links.json"
+        self.real_plan = pilot(self.folder)
+        self.project = seed()
+        owner = self.project.workspace.owner
+        owner.email = "admin@example.org"
+        owner.save()
+        self.args = arguments(self.folder, self.project)
+        self.author = User.objects.create(username="author", display_name="Owner", email="monday-1@plane.invalid")
+        WorkspaceMember.objects.create(workspace=self.project.workspace, member=self.author, role=ROLE.MEMBER.value)
+        ProjectMember.objects.create(project=self.project, member=self.author, role=ROLE.MEMBER.value)
+        self.writer = User.objects.get(username="pilot-writer")
+        self.writer.email = "monday-2@plane.invalid"
+        for user in (self.author, self.writer):
+            user.set_unusable_password()
+            user.save()
+            Profile.objects.create(user=user)
+        Instance.objects.create(instance_id="pilot", is_setup_done=True, last_checked_at=timezone.now())
+        self.mapping = self.folder / "mapping.json"
+        mapping = read(self.mapping)
+        mapping["users"] = {"1": self.author.email, "2": self.writer.email}
+        self.mapping.write_text(json.dumps(mapping))
+        storage_patch = patch.object(destination, "S3Storage", return_value=Storage())
+        storage_patch.start()
+        self.addCleanup(storage_patch.stop)
+        proof = self.invoke("check")
+        self.invoke("apply", "--confirm", proof["confirm"])
+
+    def invoke(self, command, *extra):
+        return execute(parser().parse_args([command, *self.args, *extra]))
+
+    def check(self):
+        return self.invoke("check-accounts", "--email-domain", "example.org")["confirm"]
+
+    def activate(self, digest):
+        return self.invoke(
+            "activate-accounts", "--email-domain", "example.org", "--confirm", digest, "--output", str(self.output)
+        )
+
+    def refresh(self):
+        command = ["refresh-activations", str(self.output), "--output", str(self.folder / "new.json")]
+        return execute(parser().parse_args(command))
+
+    def test_conversion_keeps_history_and_password_setup_is_single_use_without_mail(self):
+        with patch("celery.app.task.Task.apply_async", side_effect=AssertionError("unexpected background job")):
+            digest = self.check()
+            self.assertFalse(self.output.exists())
+            self.assertEqual(User.objects.filter(email__endswith="@plane.invalid").count(), 2)
+            result = self.activate(digest)
+        self.assertEqual(result["links"], 2)
+        self.assertNotIn("token=", json.dumps(result))
+        self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(User.objects.count(), 3)
+        self.assertEqual(Issue.objects.get(external_id="100").created_by_id, self.author.pk)
+        self.assertEqual(IssueComment.objects.get(external_id="402").actor_id, self.writer.pk)
+        self.assertEqual(IssueAssignee.objects.get().assignee_id, self.writer.pk)
+        self.assertFalse(WorkspaceMemberInvite.objects.exists() or ProjectMemberInvite.objects.exists())
+        verify = parser().parse_args(["verify", *self.args])
+        self.assertEqual(destination.run(verify, self.real_plan)["status"], "verified")
+        for entry in read(self.output)["accounts"]:
+            url = urlsplit(entry["activation_url"])
+            self.assertEqual((url.netloc, url.path), ("localhost", "/accounts/reset-password/"))
+            params = parse_qs(url.query)
+            user = User.objects.get(email=entry["email"])
+            self.assertEqual(params["email"], [user.email])
+            self.assertEqual(urlsafe_base64_decode(params["uidb64"][0]).decode(), str(user.pk))
+            self.assertTrue(PasswordResetTokenGenerator().check_token(user, params["token"][0]))
+            self.assertFalse(user.has_usable_password() or user.is_email_verified)
+            self.assertTrue(user.profile.is_onboarded)
+            self.assertEqual(user.profile.last_workspace_id, self.project.workspace_id)
+        endpoint = f"/auth/reset-password/{params['uidb64'][0]}/{params['token'][0]}/"
+        password = secrets.token_urlsafe()
+        first = self.client.post(endpoint, {"password": password})
+        self.assertIn("sign-in?success=True", first.url)
+        second = self.client.post(endpoint, {"password": secrets.token_urlsafe()})
+        self.assertIn("INVALID_PASSWORD_TOKEN", second.url)
+        self.writer.refresh_from_db()
+        self.assertTrue(self.writer.check_password(password))
+        self.assertEqual(self.refresh()["links"], 1)
+        self.assertEqual(read(self.folder / "new.json")["accounts"][0]["email"], "owner@example.org")
+        self.assertFalse(mail.outbox)
+        with self.assertRaisesRegex(ImportProblem, "Not an active project member"):
+            self.activate(digest)
+
+    def test_confirmation_binds_the_source_email_and_site(self):
+        digest = self.check()
+        with self.settings(APP_BASE_URL="https://other.example.org"), self.assertRaisesRegex(ImportProblem, "changed"):
+            self.activate(digest)
+        path = self.folder / "snapshot.json"
+        snapshot = read(path)
+        snapshot["users"]["1"]["email"] = "new+owner@example.org"
+        path.write_text(json.dumps(snapshot))
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.activate(digest)
+        self.assertFalse(self.output.exists())
+        self.activate(self.check())
+        url = read(self.output)["accounts"][0]["activation_url"]
+        self.assertEqual(parse_qs(urlsplit(url).query)["email"], ["new+owner@example.org"])
+
+    def test_duplicate_existing_and_unapproved_addresses_block_the_whole_batch(self):
+        path = self.folder / "snapshot.json"
+        snapshot = read(path)
+        for email, message in (
+            ("WRITER@example.org", "Duplicate"),
+            ("Admin@Example.org", "already in Plane"),
+            ("wrong@other.org", "domain"),
+            ("", "Invalid or missing"),
+        ):
+            snapshot["users"]["1"]["email"] = email
+            path.write_text(json.dumps(snapshot))
+            with self.assertRaisesRegex(ImportProblem, message):
+                self.check()
+        self.assertFalse(self.output.exists())
+        self.assertEqual(User.objects.filter(email__endswith="@plane.invalid").count(), 2)
+
+    def test_never_converts_an_unrelated_or_claimed_account(self):
+        mapping = read(self.mapping)
+        mapping["users"]["1"], mapping["users"]["2"] = mapping["users"]["2"], mapping["users"]["1"]
+        original = self.mapping.read_text()
+        self.mapping.write_text(json.dumps(mapping))
+        with self.assertRaisesRegex(ImportProblem, "Unexpected placeholder"):
+            self.check()
+        self.mapping.write_text(original)
+        ProjectMember.objects.filter(member=self.author).update(role=ROLE.ADMIN.value)
+        with self.assertRaisesRegex(ImportProblem, "membership or role"):
+            self.check()
+        ProjectMember.objects.filter(member=self.author).update(role=ROLE.MEMBER.value)
+        self.author.set_password(secrets.token_urlsafe())
+        self.author.save()
+        with self.assertRaisesRegex(ImportProblem, "password"):
+            self.check()
+
+    def test_file_failure_rolls_back_changes_without_overwriting_an_existing_file(self):
+        digest = self.check()
+        self.output.write_text("preserve")
+        with self.assertRaisesRegex(ImportProblem, "Cannot create"):
+            self.activate(digest)
+        self.assertEqual(self.output.read_text(), "preserve")
+        self.output.unlink()
+        with patch("accounts.os.fsync", side_effect=OSError), self.assertRaisesRegex(ImportProblem, "Cannot create"):
+            self.activate(digest)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(User.objects.filter(email__endswith="@plane.invalid").count(), 2)
+        self.assertFalse(Profile.objects.filter(is_onboarded=True).exists())
+
+    def test_refresh_rejects_an_edited_receipt(self):
+        self.activate(self.check())
+        previous = read(self.output)
+        previous["receipt"] += "x"
+        self.output.write_text(json.dumps(previous))
+        with self.assertRaisesRegex(ImportProblem, "Invalid activation receipt"):
+            self.refresh()
+        self.assertFalse((self.folder / "new.json").exists())
+
+    def test_setup_requires_a_stable_signing_key_and_usable_password_login(self):
+        with patch.dict("os.environ", SECRET_KEY=""), self.assertRaisesRegex(ImportProblem, "SECRET_KEY"):
+            self.check()
+        with (
+            patch.dict("os.environ", ENABLE_EMAIL_PASSWORD="0"),
+            self.assertRaisesRegex(ImportProblem, "password sign-in"),
+        ):
+            self.check()
+        with self.settings(APP_BASE_URL="http://plane.example.org"), self.assertRaisesRegex(ImportProblem, "HTTPS"):
+            self.check()
