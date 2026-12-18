@@ -12,13 +12,14 @@ type Props = {
   icon: React.ReactNode;
   title: string;
   disabled?: boolean;
+  onClick?: React.MouseEventHandler<HTMLButtonElement>;
 };
 
 export function IssueDetailWidgetButton(props: Props) {
-  const { icon, title, disabled = false } = props;
+  const { icon, title, disabled = false, onClick } = props;
   return (
-    <Button variant={"secondary"} disabled={disabled} size="lg">
-      {icon && icon}
+    <Button type="button" variant="secondary" disabled={disabled} size="lg" onClick={onClick}>
+      {icon}
       <span className="text-body-xs-medium">{title}</span>
     </Button>
   );

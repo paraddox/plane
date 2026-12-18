@@ -16,6 +16,14 @@ from plane.utils.exception_logger import log_exception
 from storages.backends.s3boto3 import S3Boto3Storage
 
 
+def _is_html(name, content_type=None):
+    # Keep the original file and metadata in Plane, but never serve a report as a web page.
+    return (
+        str(name).lower().endswith((".htm", ".html"))
+        or (content_type or "").split(";")[0].strip().lower() == "text/html"
+    )
+
+
 class S3Storage(S3Boto3Storage):
     def url(self, name, parameters=None, expire=None, http_method=None):
         return name
@@ -67,11 +75,13 @@ class S3Storage(S3Boto3Storage):
         if expiration is None:
             expiration = self.signed_url_expiration
         fields = {"Content-Type": file_type}
+        if _is_html(object_name, file_type):
+            fields = {"Content-Type": "application/octet-stream", "Content-Disposition": "attachment"}
 
         conditions = [
             {"bucket": self.aws_storage_bucket_name},
             ["content-length-range", 1, file_size],
-            {"Content-Type": file_type},
+            *({key: value} for key, value in fields.items()),
         ]
 
         # Add condition for the object name (key)
@@ -120,15 +130,15 @@ class S3Storage(S3Boto3Storage):
         """Generate a presigned URL to share an S3 object"""
         if expiration is None:
             expiration = self.signed_url_expiration
-        content_disposition = self._get_content_disposition(disposition, filename)
+        params = {"Bucket": self.aws_storage_bucket_name, "Key": str(object_name)}
+        if _is_html(object_name) or _is_html(filename):
+            disposition = "attachment"
+            params["ResponseContentType"] = "application/octet-stream"
+        params["ResponseContentDisposition"] = self._get_content_disposition(disposition, filename)
         try:
             response = self.s3_client.generate_presigned_url(
                 "get_object",
-                Params={
-                    "Bucket": self.aws_storage_bucket_name,
-                    "Key": str(object_name),
-                    "ResponseContentDisposition": content_disposition,
-                },
+                Params=params,
                 ExpiresIn=expiration,
                 HttpMethod=http_method,
             )
@@ -174,11 +184,14 @@ class S3Storage(S3Boto3Storage):
         file_obj,
         object_name: str,
         content_type: str = None,
-        extra_args: dict = {},
+        extra_args: dict | None = None,
     ) -> bool:
         """Upload a file directly to S3"""
         try:
-            if content_type:
+            extra_args = dict(extra_args or {})
+            if _is_html(object_name, content_type or extra_args.get("ContentType")):
+                extra_args.update(ContentType="application/octet-stream", ContentDisposition="attachment")
+            elif content_type:
                 extra_args["ContentType"] = content_type
 
             self.s3_client.upload_fileobj(

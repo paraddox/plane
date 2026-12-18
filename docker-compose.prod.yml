@@ -33,6 +33,7 @@ x-backend-env: &backend-env
   AWS_S3_ENDPOINT_URL: http://plane-minio:9000
   AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
   FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-5242880}
+  ATTACHMENT_SIZE_LIMIT: ${ATTACHMENT_SIZE_LIMIT:-}
   SIGNED_URL_EXPIRATION: ${SIGNED_URL_EXPIRATION:-3600}
   DOCKERIZED: "1"
   USE_MINIO: "1"
@@ -308,6 +309,7 @@ services:
       CERT_ACME_CA: https://acme-v02.api.letsencrypt.org/directory
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-0.0.0.0/0}
       FILE_SIZE_LIMIT: ${FILE_SIZE_LIMIT:-5242880}
+      ATTACHMENT_SIZE_LIMIT: ${ATTACHMENT_SIZE_LIMIT:-}
       BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
     depends_on:
       web:

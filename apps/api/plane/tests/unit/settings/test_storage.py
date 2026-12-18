@@ -6,6 +6,67 @@ import os
 from unittest.mock import Mock, patch
 import pytest
 from plane.settings.storage import S3Storage
+from plane.utils.attachments import validate_attachment_size
+from rest_framework.exceptions import ValidationError
+
+
+@pytest.mark.unit
+def test_attachment_limit_is_distinct_and_never_clamps_declared_bytes(settings):
+    assert "text/html" in settings.WORK_ITEM_ATTACHMENT_MIME_TYPES
+    assert "text/html" not in settings.ATTACHMENT_MIME_TYPES
+    settings.ATTACHMENT_SIZE_LIMIT = settings.FILE_SIZE_LIMIT + 1
+    size = settings.ATTACHMENT_SIZE_LIMIT
+    assert validate_attachment_size(str(size)) == size
+    assert validate_attachment_size(float(size)) == size  # FileAsset.size is a FloatField.
+    for invalid in [size + 1, None, "invalid", -1, 0, 1.5]:
+        with pytest.raises(ValidationError) as error:
+            validate_attachment_size(invalid)
+        assert "size" in error.value.detail
+
+
+@pytest.mark.unit
+@patch("plane.settings.storage.boto3")
+def test_html_reports_use_signed_download_only_headers(mock_boto3):
+    client = mock_boto3.client.return_value
+    storage = S3Storage()
+    storage.generate_presigned_post("report.html", "text/html", 42)
+    post = client.generate_presigned_post.call_args.kwargs
+    assert ["content-length-range", 1, 42] in post["Conditions"]
+    for key, value in {"Content-Type": "application/octet-stream", "Content-Disposition": "attachment"}.items():
+        assert post["Fields"][key] == value
+        assert {key: value} in post["Conditions"]
+
+    storage.generate_presigned_url("key", filename="QA report.HTM")
+    params = client.generate_presigned_url.call_args.kwargs["Params"]
+    assert params["ResponseContentType"] == "application/octet-stream"
+    assert params["ResponseContentDisposition"] == "attachment; filename*=UTF-8''QA%20report.HTM"
+
+    storage.generate_presigned_url("report.HTML")
+    assert client.generate_presigned_url.call_args.kwargs["Params"]["ResponseContentDisposition"].startswith(
+        "attachment;"
+    )
+    storage.generate_presigned_url("image.png")
+    image = client.generate_presigned_url.call_args.kwargs["Params"]
+    assert "ResponseContentType" not in image
+    assert image["ResponseContentDisposition"].startswith("inline;")
+
+
+@pytest.mark.unit
+@patch("plane.settings.storage.boto3")
+def test_direct_html_upload_does_not_change_subsequent_file_metadata(mock_boto3):
+    upload = mock_boto3.client.return_value.upload_fileobj
+    storage = S3Storage()
+    options = {"ContentDisposition": "inline"}
+    storage.upload_file(Mock(), "report", "text/html; charset=utf-8", options)
+    assert upload.call_args.kwargs["ExtraArgs"] == {
+        "ContentType": "application/octet-stream",
+        "ContentDisposition": "attachment",
+    }
+    assert options == {"ContentDisposition": "inline"}
+    storage.upload_file(Mock(), "report.html", "application/octet-stream")
+    assert upload.call_args.kwargs["ExtraArgs"]["ContentDisposition"] == "attachment"
+    storage.upload_file(Mock(), "image.png", "image/png")
+    assert upload.call_args.kwargs["ExtraArgs"] == {"ContentType": "image/png"}
 
 
 @pytest.mark.unit

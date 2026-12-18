@@ -10,8 +10,22 @@
 }
 
 (plane_proxy) {
-	request_body {
+	@uploads {
+		method POST
+		path /{$BUCKET_NAME} /{$BUCKET_NAME}/*
+	}
+	@other {
+		not {
+			method POST
+			path /{$BUCKET_NAME} /{$BUCKET_NAME}/*
+		}
+	}
+	request_body @other {
 		max_size {$FILE_SIZE_LIMIT}
+	}
+	request_body @uploads {
+		# Direct Caddyfile mounts default to 5 MiB plus the S3 form allowance.
+		max_size {$S3_POST_LIMIT:5263360}
 	}
 
 	redir /spaces /spaces/ permanent
