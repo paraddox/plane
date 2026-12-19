@@ -57,6 +57,13 @@ temp/
 # Database/cache dumps
 *.rdb
 *.rdb.gz
+**/monday-profile.json
+**/.monday-crm-*/
+**/monday-crm-*.zip
+**/.monday-budgets-*/
+**/monday-budgets-*.zip
+**/.monday-time-off-*/
+**/monday-time-off-*.zip
 
 # Misc
 *.pem

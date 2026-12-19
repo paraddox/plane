@@ -5,7 +5,7 @@
 from .analytic import AnalyticView
 from .api import APIActivityLog, APIToken
 from .api_idempotency import APIIdempotency
-from .asset import FileAsset
+from .asset import AttachmentReference, FileAsset
 from .base import BaseModel
 from .cycle import Cycle, CycleIssue, CycleUserProperties
 from .coordination import (
@@ -72,6 +72,7 @@ from .project import (
     Project,
     ProjectBaseModel,
     ProjectIdentifier,
+    ProjectAccessRequest,
     ProjectMember,
     ProjectMemberInvite,
     ProjectNetwork,

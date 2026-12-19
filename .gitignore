@@ -24,6 +24,13 @@ build/
 # Misc
 .DS_Store
 *.pem
+monday-profile.json
+.monday-crm-*/
+monday-crm-*.zip
+.monday-budgets-*/
+monday-budgets-*.zip
+.monday-time-off-*/
+monday-time-off-*.zip
 .history
 tsconfig.tsbuildinfo
 

@@ -127,7 +127,11 @@ export const IssueAttachmentItemList = observer(function IssueAttachmentItemList
             />
           )}
           <div
-            {...getRootProps()}
+            {...getRootProps({
+              onClick: (event) => {
+                if (event.target !== event.currentTarget) event.stopPropagation();
+              },
+            })}
             className={`relative flex flex-col ${isDragActive && issueAttachments.length < 3 ? "min-h-[200px]" : ""} ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
           >
             <input {...getInputProps()} />
@@ -144,6 +148,9 @@ export const IssueAttachmentItemList = observer(function IssueAttachmentItemList
             {issueAttachments?.map((attachmentId) => (
               <IssueAttachmentsListItem
                 key={attachmentId}
+                workspaceSlug={workspaceSlug}
+                projectId={projectId}
+                issueId={issueId}
                 attachmentId={attachmentId}
                 disabled={disabled}
                 issueServiceType={issueServiceType}

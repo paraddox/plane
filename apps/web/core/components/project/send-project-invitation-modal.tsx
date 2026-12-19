@@ -24,6 +24,7 @@ type Props = {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
+  initialMemberId?: string;
   projectId: string;
   workspaceSlug: string;
 };
@@ -47,7 +48,7 @@ const defaultValues: FormValues = {
 };
 
 export const SendProjectInvitationModal = observer(function SendProjectInvitationModal(props: Props) {
-  const { isOpen, onClose, onSuccess, projectId, workspaceSlug } = props;
+  const { isOpen, onClose, onSuccess, projectId, workspaceSlug, initialMemberId } = props;
   // plane hooks
   const { t } = useTranslation();
   // store hooks
@@ -56,6 +57,10 @@ export const SendProjectInvitationModal = observer(function SendProjectInvitatio
     project: { getProjectMemberDetails, bulkAddMembersToProject },
     workspace: { workspaceMemberIds, getWorkspaceMemberDetails },
   } = useMember();
+  const projectRoleFor = (id: string) => {
+    const workspaceRole = getWorkspaceMemberDetails(id)?.role ?? EUserPermissions.GUEST;
+    return EUserPermissions[ROLE[workspaceRole].toUpperCase() as keyof typeof EUserPermissions];
+  };
   // form info
   const {
     formState: { errors, isSubmitting },
@@ -64,7 +69,18 @@ export const SendProjectInvitationModal = observer(function SendProjectInvitatio
     reset,
     handleSubmit,
     control,
-  } = useForm<FormValues>();
+  } = useForm<FormValues>({
+    defaultValues: initialMemberId
+      ? {
+          members: [
+            {
+              member_id: initialMemberId,
+              role: projectRoleFor(initialMemberId),
+            },
+          ],
+        }
+      : defaultValues,
+  });
   const { fields, append, remove } = useFieldArray({
     control,
     name: "members",
@@ -86,7 +102,7 @@ export const SendProjectInvitationModal = observer(function SendProjectInvitatio
       .then(() => {
         if (onSuccess) onSuccess();
         onClose();
-        setToast({
+        return setToast({
           title: "Success!",
           type: TOAST_TYPE.SUCCESS,
           message: "Members added successfully.",
@@ -183,8 +199,8 @@ export const SendProjectInvitationModal = observer(function SendProjectInvitatio
           </div>
 
           <div className="mb-3 space-y-4">
-            {fields.map((field, index) => (
-              <div key={field.id} className="group mb-1 flex w-full items-start justify-between gap-x-4 text-13">
+            {fields.map((row, index) => (
+              <div key={row.id} className="group mb-1 flex w-full items-start justify-between gap-x-4 text-13">
                 <div className="flex w-full grow flex-col gap-1">
                   <Controller
                     control={control}
@@ -214,13 +230,7 @@ export const SendProjectInvitationModal = observer(function SendProjectInvitatio
                           onChange={(val: string) => {
                             onChange(val);
                             // Update the role to the workspace role when member ID changes
-                            const workspaceMemberDetails = getWorkspaceMemberDetails(val);
-                            const workspaceRole = workspaceMemberDetails?.role ?? 5;
-                            const newValue = ROLE[workspaceRole].toUpperCase();
-                            setValue(
-                              `members.${index}.role`,
-                              EUserPermissions[newValue as keyof typeof EUserPermissions]
-                            );
+                            setValue(`members.${index}.role`, projectRoleFor(val));
                           }}
                           options={options}
                           optionsClassName="w-48"
