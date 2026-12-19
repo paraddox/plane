@@ -189,6 +189,20 @@ class ProjectBaseModel(BaseModel):
         super(ProjectBaseModel, self).save(*args, **kwargs)
 
 
+class ProjectAccessRequest(ProjectBaseModel):
+    requester = models.ForeignKey("db.WorkspaceMember", on_delete=models.CASCADE, related_name="project_requests")
+
+    class Meta:
+        db_table = "project_access_requests"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "requester"],
+                condition=models.Q(deleted_at__isnull=True),
+                name="unique_pending_project_access",
+            )
+        ]
+
+
 class ProjectMemberInvite(ProjectBaseModel):
     email = models.CharField(max_length=255)
     accepted = models.BooleanField(default=False)

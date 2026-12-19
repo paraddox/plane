@@ -143,3 +143,33 @@ class FileAsset(BaseModel):
             return f"/api/assets/v2/workspaces/{self.workspace.slug}/projects/{self.project_id}/{self.id}/"
 
         return None
+
+
+class AttachmentReference(BaseModel):
+    """Portable link to a work item attachment. Never distribute its storage key or asset ID."""
+
+    asset = models.OneToOneField(FileAsset, on_delete=models.CASCADE, related_name="attachment_reference")
+
+    class Meta:
+        db_table = "attachment_references"
+
+    @staticmethod
+    def eligible_assets(workspace_id):
+        return FileAsset.objects.select_related("project", "issue").filter(
+            workspace_id=workspace_id,
+            project__workspace_id=workspace_id,
+            project__archived_at__isnull=True,
+            project__deleted_at__isnull=True,
+            issue__workspace_id=workspace_id,
+            issue__project_id=models.F("project_id"),
+            issue__deleted_at__isnull=True,
+            issue__archived_at__isnull=True,
+            issue__is_draft=False,
+            entity_type=FileAsset.EntityTypeContext.ISSUE_ATTACHMENT,
+            is_uploaded=True,
+            is_deleted=False,
+            is_archived=False,
+        )
+
+    def path(self, workspace_slug):
+        return f"/{workspace_slug}/file-references/{self.pk}/"

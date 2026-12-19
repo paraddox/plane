@@ -18,6 +18,7 @@ from django.utils import timezone
 from django.utils.http import urlsafe_base64_decode
 from migrate import execute, parser
 from plane.db.models import (
+    AttachmentReference,
     FileAsset,
     Issue,
     IssueAssignee,
@@ -31,6 +32,7 @@ from plane.db.models import (
     Notification,
     Profile,
     Project,
+    ProjectAccessRequest,
     ProjectExecutionPolicy,
     ProjectMember,
     ProjectMemberInvite,
@@ -46,8 +48,19 @@ from plane.db.models.issue_type import ProjectIssueType
 from plane.db.models.project import ROLE, ProjectNetwork
 from plane.db.models.state import DEFAULT_STATES
 from plane.license.models import Instance
-from source import ImportProblem, read
-from test_migration import CONTENTS, pilot
+from planning import build_plan, mapping
+from rest_framework.test import APIClient
+from source import ImportProblem, dump, read
+from test_access import access_for, person
+from test_migration import CONTENTS, column, pilot
+
+EXCLUDED_BOARDS = (
+    ("CRM", "Contacts", "archive-only"),
+    ("Projects", "Budget Plan", "archive-only"),
+    ("Projects", "Product Budget", "archive-only"),
+    ("Projects", "Time off", "archive-only"),
+    ("My Team", "Capacity", "inventory-only"),
+)
 
 
 def seed():
@@ -143,6 +156,21 @@ class PlaneImportTests(TransactionTestCase):
         args = parser().parse_args([command, *self.args, *extra])
         return destination.run(args, self.plan)
 
+    def test_excluded_and_unclassified_snapshots_cannot_be_applied_with_a_project_confirmation(self):
+        digest = execute(parser().parse_args(["check", *self.args]))["confirm"]
+        path = self.folder / "snapshot.json"
+        data = read(path)
+        for workspace, name, reason in EXCLUDED_BOARDS:
+            data["board"].update(workspace={"name": workspace}, name=name)
+            path.write_text(json.dumps(data))
+            with self.subTest(name=name), self.assertRaisesRegex(ImportProblem, reason):
+                execute(parser().parse_args(["apply", *self.args, "--confirm", digest]))
+        del data["board"]["workspace"]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ImportProblem, "identify the Monday workspace"):
+            execute(parser().parse_args(["apply", *self.args, "--confirm", digest]))
+        self.assertFalse(Issue.objects.exists() or Module.objects.exists() or self.storage.objects)
+
     def test_import_history_without_agent_or_notification_fanout(self):
         proof = self.invoke("check")
         self.assertFalse(Issue.objects.exists())
@@ -171,6 +199,70 @@ class PlaneImportTests(TransactionTestCase):
         with self.assertRaisesRegex(ImportProblem, "different contents"):
             self.invoke("verify")
 
+    def test_change_not_needed_requires_cancelled_group_and_has_no_completion_date(self):
+        data = read(self.folder / "snapshot.json")
+        data["items"][1]["column_values"][0].update(text="CNN", is_done=False)
+        self.plan = build_plan(data, mapping(data))
+        with self.assertRaisesRegex(ImportProblem, "Change not needed"):
+            self.invoke("check")
+        state = State.objects.create(project=self.project, name="Change not needed", group="completed", color="#9AA4BC")
+        with self.assertRaisesRegex(ImportProblem, "cancelled"):
+            self.invoke("check")
+        self.assertFalse(Issue.objects.exists() or self.storage.objects)
+        State.objects.filter(pk=state.pk).update(group="cancelled")
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        self.assertEqual(self.invoke("verify")["status"], "verified")
+        child = Issue.objects.get(external_id="101")
+        self.assertEqual(child.state_id, state.pk)
+        self.assertIsNone(child.completed_at)
+        self.assertIn("CNN", child.description_html)
+        self.assertIsNotNone(child.parent.completed_at)
+
+    def test_rip_cancels_only_the_item_with_a_primary_rip_status(self):
+        data = read(self.folder / "snapshot.json")
+        root, child = data["items"]
+        root["column_values"][0]["column"]["title"] = "Dev Status"
+        root["column_values"].append(column("qa", "status", "Status Task", "RIP", is_done=False))
+        child["column_values"][0].update(text="RIP", is_done=False)
+        self.plan = build_plan(data, mapping(data))
+        state = State.objects.create(
+            project=self.project, name="Abandoned or obsolete", group="started", color="#9AA4BC"
+        )
+        with self.assertRaisesRegex(ImportProblem, "cancelled"):
+            self.invoke("check")
+        State.objects.filter(pk=state.pk).update(group="cancelled")
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        self.assertEqual(self.invoke("verify")["status"], "verified")
+        saved = Issue.objects.get(external_id="101")
+        self.assertEqual(saved.state_id, state.pk)
+        self.assertIsNone(saved.completed_at)
+        self.assertIn("RIP", saved.description_html)
+        self.assertEqual(saved.parent.state.name, "Done")
+        self.assertIsNotNone(saved.parent.completed_at)
+        self.assertIn("RIP", saved.parent.description_html)
+
+    def test_review_states_and_qa_labels_round_trip_without_completing_work(self):
+        data = read(self.folder / "snapshot.json")
+        root, child = data["items"]
+        root["column_values"][0] = column("dev", "status", "Dev Status", "To be reviewed", is_done=False)
+        root["column_values"].append(column("qa", "status", "Status Task", "Backlog", is_done=False))
+        root["column_values"].append(column("result", "status", "Test status", "Test passed", is_done=True))
+        child["column_values"][0].update(text="Under review", is_done=False)
+        self.plan = build_plan(data, mapping(data))
+        for name in ("Awaiting review", "In review"):
+            State.objects.create(project=self.project, name=name, group="started", color="#F59E0B")
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        self.assertEqual(self.invoke("verify")["status"], "verified")
+        saved = Issue.objects.get(external_id="101")
+        self.assertEqual((saved.parent.state.name, saved.state.name), ("Awaiting review", "In review"))
+        self.assertIsNone(saved.completed_at)
+        self.assertIsNone(saved.parent.completed_at)
+        self.assertEqual(
+            set(IssueLabel.objects.filter(issue=saved.parent).values_list("label__name", flat=True)),
+            {"Blue", "QA: Backlog", "Test result: Test passed"},
+        )
+        self.assertFalse(Notification.objects.exists() or CoordinationEvent.objects.exists())
+
     def test_invalid_confirmation_and_modified_input_do_not_write(self):
         proof = self.invoke("check")
         self.plan["rows"][0]["name"] = "replacement"
@@ -178,6 +270,32 @@ class PlaneImportTests(TransactionTestCase):
             self.invoke("apply", "--confirm", proof["confirm"])
         self.assertFalse(Issue.objects.exists())
         self.assertFalse(self.storage.objects)
+
+    def test_description_images_resolve_to_verified_work_item_attachments(self):
+        data = read(self.folder / "snapshot.json")
+        row = data["items"][0]
+        row["blocks"].append({"type": "image", "content": json.dumps({"assetId": 900, "url": "private-url"})})
+        row["column_values"].append(
+            column(
+                "doc",
+                "direct_doc",
+                "Document",
+                "",
+                value=json.dumps({"files": [{"fileType": "MONDAY_DOC_ITEM_DESCRIPTION", "objectId": "raw-metadata"}]}),
+            )
+        )
+        self.plan = build_plan(data, mapping(data))
+        proof = self.invoke("check")
+        self.invoke("apply", "--confirm", proof["confirm"])
+        self.assertEqual(self.invoke("verify")["status"], "verified")
+        issue = Issue.objects.get(external_id="100")
+        asset = FileAsset.objects.get()
+        self.assertIn(f'<a href="{asset.asset_url}">note.txt</a>', issue.description_html)
+        self.assertNotRegex(issue.description_html, "data-monday-asset|private-url|raw-metadata")
+        self.assertFalse(Notification.objects.exists() or CoordinationEvent.objects.exists())
+        Issue.objects.filter(pk=issue.pk).update(description_html="<p>missing</p>")
+        with self.assertRaisesRegex(ImportProblem, "Work item mismatch"):
+            self.invoke("verify")
 
     def test_change_in_policy_after_preview_stops_import(self):
         proof = self.invoke("check")
@@ -285,6 +403,529 @@ class PlaneImportTests(TransactionTestCase):
         self.assertEqual(self.storage.objects, {"existing": b"preserve"})
         self.invoke("apply", "--confirm", proof["confirm"])
         self.assertEqual(Issue.objects.count(), 2)
+
+
+@override_settings(WEB_URL="http://localhost", APP_BASE_URL=None)
+class BatchImportTests(TransactionTestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("os.environ", SECRET_KEY=settings.SECRET_KEY, ENABLE_EMAIL_PASSWORD="1"))
+        self.enterContext(patch.object(destination, "S3Storage", return_value=Storage()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.output = self.folder / "links.json"
+        self.first = seed()
+        workspace = self.first.workspace
+        self.second = Project.objects.create(
+            workspace=workspace,
+            identifier="SECOND",
+            name="Second",
+            network=ProjectNetwork.SECRET.value,
+            module_view=True,
+        )
+        ProjectMember.objects.create(project=self.second, member=workspace.owner, role=ROLE.ADMIN.value)
+        ProjectIssueType.objects.create(project=self.second, issue_type=IssueType.objects.get(workspace=workspace))
+        for state in DEFAULT_STATES:
+            if state["group"] != "triage":
+                State.objects.create(project=self.second, **state)
+        Instance.objects.create(instance_id="pilot", is_setup_done=True, last_checked_at=timezone.now())
+        self.projects = {"42": self.first, "43": self.second}
+        self.batch = {"projects": {}}
+        for board, project in self.projects.items():
+            path = self.folder / board
+            pilot(path)
+            data = read(path / "snapshot.json")
+            data["board"]["id"] = board
+            root, child = data["items"]
+            root["board"]["id"] = board
+            if board == "43":
+                root["id"], child["id"] = "200", "201"
+                child["parent_item"]["id"] = "200"
+                for post in root["updates"]:
+                    post["item_id"] = "200"
+                next(c for c in root["column_values"] if c["id"] == "dep")["linked_item_ids"] = ["201"]
+            root["column_values"].append(
+                column("other", "board_relation", "Related", "", linked_item_ids=["200" if board == "42" else "100"])
+            )
+            data["users"]["3"] = {"id": "3", "name": "Shared member", "email": "shared@example.org"}
+            child["creator_id"] = "3"
+            self.save_snapshot(board, data)
+            self.batch["projects"][board] = {"project": str(project.pk), "members": ["1", "2", "3"]}
+        dump(self.folder / "batch.json", self.batch)
+        self.enterContext(patch("celery.app.task.Task.apply_async", side_effect=AssertionError("unexpected job")))
+
+    def save_snapshot(self, board, data):
+        path = self.folder / board
+        (path / "snapshot.json").write_text(json.dumps(data))
+        (path / "mapping.json").write_text(json.dumps(mapping(data)))
+
+    def invoke(self, command, *extra):
+        args = [command, str(self.folder), "--workspace", "pilot", "--operator", "owner@example.org"]
+        if command.endswith("members"):
+            args.extend(["--email-domain", "example.org"])
+        if command == "provision-members":
+            args.extend(["--output", str(self.output)])
+        return execute(parser().parse_args([*args, *extra]))
+
+    def provision(self):
+        return self.invoke("provision-members", "--confirm", self.invoke("check-members")["confirm"])
+
+    def load_boards(self):
+        self.provision()
+        for board, project in self.projects.items():
+            args = arguments(self.folder / board, project)
+            proof = execute(parser().parse_args(["check", *args]))
+            execute(parser().parse_args(["apply", *args, "--confirm", proof["confirm"]]))
+
+    def permissions(self, *, reference=False):
+        if reference:
+            data = read(self.folder / "43" / "snapshot.json")
+            data["files"] = {}
+            for item in data["items"]:
+                item["assets"] = []
+                item["column_values"] = [c for c in item["column_values"] if c["type"] != "file"]
+                for post in item["updates"]:
+                    post["body"] = '<p>See <img data-asset_id="900" src="https://invalid.example/private"></p>'
+                    post["assets"] = []
+                    for reply in post["replies"]:
+                        reply["assets"] = []
+            self.save_snapshot("43", data)
+        for entry in self.batch["projects"].values():
+            del entry["members"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        return access_for({k: read(self.folder / k / "snapshot.json") for k in self.projects})
+
+    def test_permission_roster_includes_non_authors_and_preserves_exact_roles_in_receipt(self):
+        permissions = self.permissions()
+        permissions["users"]["4"] = person("4")
+        permissions["boards"]["42"]["owners"].append("4")
+        permissions["boards"]["43"]["subscribers"].append("4")
+        permissions["boards"]["43"]["subscribers"].remove("3")
+        dump(self.folder / "access.json", permissions)
+        proof = self.invoke("check-members")
+        self.assertEqual(proof["people"]["4"]["project_roles"], {"42": "admin", "43": "member"})
+        self.assertEqual(proof["people"]["3"]["boards"], ["42"])
+        self.assertEqual(self.provision()["links"], 2)
+        user = User.objects.get(email="member4@example.org")
+        self.assertEqual(WorkspaceMember.objects.get(member=user).role, ROLE.MEMBER.value)
+        self.assertEqual(ProjectMember.objects.get(member=user, project=self.first).role, ROLE.ADMIN.value)
+        self.assertEqual(ProjectMember.objects.get(member=user, project=self.second).role, ROLE.MEMBER.value)
+        refresh = ["refresh-activations", str(self.output), "--output", str(self.folder / "refresh.json")]
+        self.assertEqual(execute(parser().parse_args(refresh))["links"], 2)
+        self.assertFalse(mail.outbox or Notification.objects.exists())
+
+    def test_unconfirmed_accounts_need_explicit_review_and_grants_bind_to_roles(self):
+        permissions = self.permissions()
+        permissions["users"]["3"]["is_email_confirmed"] = False
+        path = self.folder / "access.json"
+        dump(path, permissions)
+        proof = self.invoke("check-members")
+        self.assertEqual(proof["unconfirmed_emails"], ["3"])
+        with self.assertRaisesRegex(ImportProblem, "unconfirmed"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.batch["reviewed_unconfirmed"] = ["3"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        permissions["boards"]["42"]["owners"].append("3")
+        path.write_text(json.dumps(permissions))
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.assertFalse(self.output.exists() or User.objects.filter(email="shared@example.org").exists())
+
+    def test_content_check_revalidates_all_project_roles_including_non_authors(self):
+        permissions = self.permissions()
+        permissions["users"]["4"] = person("4")
+        permissions["boards"]["42"]["subscribers"].append("4")
+        dump(self.folder / "access.json", permissions)
+        self.provision()
+        args = arguments(self.folder / "42", self.first)
+        proof = execute(parser().parse_args(["check", *args]))
+        member = ProjectMember.objects.filter(project=self.first, member__email="member4@example.org")
+        member.update(role=ROLE.ADMIN.value)
+        with self.assertRaisesRegex(ImportProblem, "project audience"):
+            execute(parser().parse_args(["apply", *args, "--confirm", proof["confirm"]]))
+        member.update(is_active=False)
+        with self.assertRaisesRegex(ImportProblem, "project audience"):
+            execute(parser().parse_args(["check", *args]))
+        self.assertFalse(Issue.objects.exists())
+
+    def test_viewers_from_both_domains_become_members_and_invites_stay_manual(self):
+        permissions = self.permissions()
+        permissions["email_domains"].append("other.org")
+        for key in ("1", "2", "3"):
+            permissions["users"][key]["kind"] = "view_only"
+        permissions["users"]["3"]["email"] = "shared@other.org"
+        for board in self.projects:
+            data = read(self.folder / board / "snapshot.json")
+            data["users"]["3"]["email"] = "shared@other.org"
+            self.save_snapshot(board, data)
+        dump(self.folder / "access.json", permissions)
+        with self.assertRaisesRegex(ImportProblem, "domain"):
+            self.invoke("check-members")
+        extra = ["--email-domain", "OTHER.org"]
+        proof = self.invoke("check-members", *extra)
+        self.assertEqual(proof["viewer_members"], ["2", "3"])
+        self.assertEqual(proof["new_accounts"], 1)
+        self.assertEqual(proof["new_memberships"], 3)
+        self.assertEqual(proof["withheld"], [])
+        self.assertEqual(proof["text_only"]["assignments"], 0)
+        self.assertNotIn("1", proof["people"])
+        with self.assertRaisesRegex(ImportProblem, "domain"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.assertFalse(self.output.exists())
+        result = self.invoke("provision-members", *extra, "--confirm", proof["confirm"])
+        self.assertEqual(result["links"], 1)
+        self.assertEqual([u["email"] for u in read(self.output)["accounts"]], ["shared@other.org"])
+        self.assertEqual(WorkspaceMember.objects.filter(role=ROLE.MEMBER.value).count(), 2)
+        self.assertEqual(ProjectMember.objects.filter(role=ROLE.MEMBER.value).count(), 4)
+        self.assertEqual(
+            ProjectMember.objects.filter(member=self.first.workspace.owner, role=ROLE.ADMIN.value).count(), 2
+        )
+        self.assertFalse(mail.outbox or Notification.objects.exists())
+        self.assertEqual(WorkspaceMemberInvite.objects.count() + ProjectMemberInvite.objects.count(), 0)
+        for board, project in self.projects.items():
+            args = arguments(self.folder / board, project)
+            proof = execute(parser().parse_args(["check", *args]))
+            execute(parser().parse_args(["apply", *args, "--confirm", proof["confirm"]]))
+            self.assertEqual(execute(parser().parse_args(["verify", *args]))["status"], "verified")
+        self.assertEqual(Issue.objects.filter(created_by__email="shared@other.org").count(), 2)
+        self.assertEqual(IssueAssignee.objects.filter(assignee__email="writer@example.org").count(), 2)
+
+    def test_excluded_viewer_requires_review_and_existing_operator_stays_admin(self):
+        permissions = self.permissions()
+        permissions["users"]["1"]["kind"] = "view_only"
+        permissions["users"]["3"]["kind"] = "view_only"
+        dump(self.folder / "access.json", permissions)
+        original = self.invoke("check-members")
+        self.batch["excluded_users"] = ["3"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("provision-members", "--confirm", original["confirm"])
+        proof = self.invoke("check-members")
+        self.assertEqual(proof["withheld"], ["3"])
+        self.assertIn("excluded_by_operator", proof["access_review"]["42"]["3"])
+        self.assertEqual(proof["new_accounts"], 0)
+        self.assertEqual(proof["text_only"]["work_item_authors"], 2)
+        self.assertNotIn("1", proof["people"])
+        with self.assertRaisesRegex(ImportProblem, "withheld"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.batch["reviewed_withheld"] = ["3"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        self.load_boards()
+        self.assertFalse(User.objects.filter(email="shared@example.org").exists())
+        self.assertEqual(
+            ProjectMember.objects.filter(member=self.first.workspace.owner, role=ROLE.ADMIN.value).count(), 2
+        )
+        self.assertIn("Shared member (3)", Issue.objects.get(external_id="101").description_html)
+
+    def test_misspelled_exclusions_and_excluding_the_operator_stop_the_preview(self):
+        permissions = self.permissions()
+        dump(self.folder / "access.json", permissions)
+        for excluded in (["999"], ["1"], "3", [3]):
+            with self.subTest(excluded=excluded), self.assertRaisesRegex(ImportProblem, "excluded_users"):
+                self.batch["excluded_users"] = excluded
+                (self.folder / "batch.json").write_text(json.dumps(self.batch))
+                self.invoke("check-members")
+
+    def test_exclusions_cannot_be_ignored_without_the_permission_snapshot(self):
+        self.batch["excluded_users"] = ["3"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        with self.assertRaisesRegex(ImportProblem, "excluded_users requires"):
+            self.invoke("check-members")
+        self.assertFalse(self.output.exists() or User.objects.filter(email="shared@example.org").exists())
+
+    def test_reference_requires_the_verified_source_and_stores_only_one_copy(self):
+        dump(self.folder / "access.json", self.permissions(reference=True))
+        self.provision()
+        args = arguments(self.folder / "43", self.second)
+        with self.assertRaisesRegex(ImportProblem, "source for attachment"):
+            execute(parser().parse_args(["check", *args]))
+        for board, project in self.projects.items():
+            params = arguments(self.folder / board, project)
+            proof = execute(parser().parse_args(["check", *params]))
+            execute(parser().parse_args(["apply", *params, "--confirm", proof["confirm"]]))
+            self.assertEqual(execute(parser().parse_args(["verify", *params]))["status"], "verified")
+        self.assertEqual(FileAsset.objects.count(), 1)
+        link = AttachmentReference.objects.get()
+        self.assertEqual(link.asset.project, self.first)
+        for comment in IssueComment.objects.filter(project=self.second, parent=None):
+            self.assertIn(f'href="{link.path("pilot")}"', comment.comment_html)
+            self.assertNotRegex(comment.comment_html, "private|note.txt|signed|Unavailable")
+        self.assertEqual(self.invoke("check-links")["status"], "ready")
+        FileAsset.objects.update(is_deleted=True)
+        with self.assertRaisesRegex(ImportProblem, "source for attachment"):
+            execute(parser().parse_args(["verify", *args]))
+
+    def test_reference_authorizes_each_open_download_and_project_request(self):
+        self.load_boards()
+        asset = FileAsset.objects.get(project=self.first)
+        client = APIClient()
+        owner = self.first.workspace.owner
+        client.force_authenticate(owner)
+        base = f"/api/workspaces/pilot/projects/{self.first.pk}"
+        create = f"{base}/issues/{asset.issue_id}/attachments/{asset.pk}/reference/"
+        result = client.post(create, {}, format="json")
+        self.assertEqual(result.status_code, 200, result.content)
+        path = result.json()["path"]
+        self.assertNotIn(str(asset.pk), path)
+        self.assertEqual(client.post(create, {}, format="json").json()["path"], path)
+        self.assertEqual(AttachmentReference.objects.count(), 1)
+        url = f"/api/workspaces/pilot/file-references/{AttachmentReference.objects.get().pk}/"
+        download = url + "?download"
+        self.assertEqual(client.get(url).json()["name"], "note.txt")
+        self.assertEqual(client.post(url, {}, format="json").status_code, 409)
+        writer = User.objects.get(email="writer@example.org")
+        client.force_authenticate(writer)
+        membership = ProjectMember.objects.filter(member=writer, project=self.first)
+        membership.update(is_active=False)
+        self.assertEqual(client.post(create, {}, format="json").status_code, 404)
+        self.assertEqual(client.get(url).json(), {"restricted": True, "requested": False})
+        self.assertEqual(client.get(download).status_code, 403)
+        for _ in range(2):
+            self.assertEqual(client.post(url, {}, format="json").json(), {"restricted": True, "requested": True})
+        self.assertEqual(ProjectAccessRequest.objects.count(), 1)
+        self.assertFalse(membership.get().is_active)
+        requests = f"{base}/access-requests/"
+        self.assertEqual(client.get(requests).status_code, 403)
+        client.force_authenticate(owner)
+        (row,) = client.get(requests).json()
+        self.assertEqual(row["member_id"], str(writer.pk))
+        self.assertEqual(client.delete(f"{requests}{row['id']}/").status_code, 204)
+        self.assertFalse(ProjectAccessRequest.objects.exists())
+        client.force_authenticate(writer)
+        membership.update(is_active=True, role=ROLE.GUEST.value)
+        self.assertTrue(client.get(url).json()["restricted"])
+        membership.update(role=ROLE.MEMBER.value)
+        with patch("plane.app.views.asset.reference.S3Storage") as storage:
+            sign = storage.return_value.generate_presigned_url
+            sign.return_value = "https://example.org/download"
+            response = client.get(download)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            membership.update(is_active=False)
+            self.assertEqual(client.get(download).status_code, 403)
+            sign.assert_called_once()
+        WorkspaceMember.objects.filter(member=writer).update(is_active=False)
+        self.assertEqual(client.get(url).status_code, 404)
+        self.assertEqual(client.post(url, {}, format="json").status_code, 404)
+        client.force_authenticate(owner)
+        FileAsset.objects.filter(pk=asset.pk).update(is_deleted=True)
+        self.assertEqual(client.get(url).status_code, 404)
+
+    def test_explicit_member_grants_reuse_users_and_only_create_one_activation(self):
+        proof = self.invoke("check-members")
+        self.assertEqual(proof["new_accounts"], 1)
+        self.assertEqual(proof["new_memberships"], 3)
+        self.assertEqual(User.objects.count(), 2)
+        self.assertFalse(self.output.exists())
+        result = self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.assertEqual(result["links"], 1)
+        self.assertEqual(WorkspaceMember.objects.count(), 3)
+        self.assertEqual(ProjectMember.objects.count(), 6)
+        self.assertEqual(WorkspaceMemberInvite.objects.count() + ProjectMemberInvite.objects.count(), 0)
+        self.assertFalse(mail.outbox or Issue.objects.exists() or Notification.objects.exists())
+        user = User.objects.get(email="shared@example.org")
+        self.assertFalse(user.has_usable_password())
+        self.assertTrue(user.profile.is_onboarded)
+        self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([u["email"] for u in read(self.output)["accounts"]], [user.email])
+        self.assertEqual(self.invoke("check-members")["new_memberships"], 0)
+        command = ["refresh-activations", str(self.output), "--output", str(self.folder / "refresh.json")]
+        self.assertEqual(execute(parser().parse_args(command))["links"], 1)
+        ProjectMember.objects.filter(project=self.second, member=user).update(role=ROLE.ADMIN.value)
+        self.assertEqual(execute(parser().parse_args(command))["skipped"], 1)
+
+    def test_member_grants_must_be_explicit_and_confirmation_binds_project_audience(self):
+        path = self.folder / "batch.json"
+        proof = self.invoke("check-members")
+        self.batch["projects"]["43"]["members"].remove("3")
+        path.write_text(json.dumps(self.batch))
+        with self.assertRaisesRegex(ImportProblem, "approved"):
+            self.invoke("check-members")
+        data = read(self.folder / "43" / "mapping.json")
+        data["users"]["3"] = None
+        (self.folder / "43" / "mapping.json").write_text(json.dumps(data))
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.invoke("check-members")["different_members"], [["42", "43"]])
+        self.provision()
+        self.assertFalse(ProjectMember.objects.filter(project=self.second, member__email="shared@example.org").exists())
+
+    def test_missing_linked_board_stops_membership_preflight(self):
+        del self.batch["projects"]["43"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        with self.assertRaisesRegex(ImportProblem, "Missing related Monday item"):
+            self.invoke("check-members")
+        self.assertEqual(User.objects.count(), 2)
+
+    def test_swapping_task_projects_stops_before_memberships_or_work_items(self):
+        for board, workspace in (("42", "My Team"), ("43", "Product")):
+            data = read(self.folder / board / "snapshot.json")
+            data["board"].update(workspace={"name": workspace}, name="Tasks")
+            self.save_snapshot(board, data)
+            Project.objects.filter(pk=self.projects[board].pk).update(name=f"{workspace} Tasks")
+        proof = self.invoke("check-members")
+        self.assertEqual(proof["projects"]["42"]["name"], "My Team Tasks")
+        self.assertEqual(proof["projects"]["43"]["name"], "Product Tasks")
+        entries = self.batch["projects"]
+        entries["42"]["project"], entries["43"]["project"] = entries["43"]["project"], entries["42"]["project"]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        with self.assertRaisesRegex(ImportProblem, "requires Plane project"):
+            self.invoke("provision-members", "--confirm", proof["confirm"])
+        with self.assertRaisesRegex(ImportProblem, "My Team Tasks"):
+            execute(parser().parse_args(["check", *arguments(self.folder / "42", self.second)]))
+        self.assertEqual(ProjectMember.objects.count(), 3)
+        self.assertFalse(Issue.objects.exists() or self.output.exists())
+
+    def test_excluded_board_stops_provisioning_before_any_project_grants(self):
+        proof = self.invoke("check-members")
+        path = self.folder / "43" / "snapshot.json"
+        data = read(path)
+        for workspace, name, reason in EXCLUDED_BOARDS:
+            data["board"].update(workspace={"name": workspace}, name=name)
+            path.write_text(json.dumps(data))
+            with self.subTest(name=name), self.assertRaisesRegex(ImportProblem, reason):
+                self.invoke("provision-members", "--confirm", proof["confirm"])
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(ProjectMember.objects.count(), 3)
+        self.assertFalse(self.output.exists())
+
+    def test_mismatched_monday_people_unrelated_accounts_and_stale_grants_stop_provisioning(self):
+        data = read(self.folder / "43" / "snapshot.json")
+        data["users"]["3"]["email"] = "other@example.org"
+        self.save_snapshot("43", data)
+        with self.assertRaisesRegex(ImportProblem, "Conflicting"):
+            self.invoke("check-members")
+        data["users"]["3"]["email"] = "shared@example.org"
+        self.save_snapshot("43", data)
+        User.objects.create(username="unrelated", email="shared@example.org")
+        with self.assertRaisesRegex(ImportProblem, "workspace member"):
+            self.invoke("check-members")
+        self.assertFalse(self.output.exists())
+
+    def test_output_failure_rolls_back_all_new_project_and_workspace_memberships(self):
+        self.output.write_text("existing")
+        with self.assertRaisesRegex(ImportProblem, "private activation"):
+            self.provision()
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(WorkspaceMember.objects.count(), 2)
+        self.assertEqual(ProjectMember.objects.count(), 3)
+        self.assertEqual(self.output.read_text(), "existing")
+
+    def test_move_requires_imported_destinations_and_keeps_unmatched_work_open(self):
+        path = self.folder / "42"
+        data = read(path / "snapshot.json")
+        for item in data["items"]:
+            item["column_values"][0].update(text="Moved to Feature Backlog", is_done=False)
+        self.save_snapshot("42", data)
+        config = read(path / "mapping.json")
+        config["feature_backlog_moves"] = {"board_id": "43", "matches": {"100": ["200", "201"]}}
+        (path / "mapping.json").write_text(json.dumps(config))
+        for name, group in (("Moved", "cancelled"), ("Move review", "unstarted")):
+            State.objects.create(project=self.first, name=name, group=group, color="#9AA4BC")
+        self.provision()
+        source = arguments(path, self.first)
+        with self.assertRaisesRegex(ImportProblem, "Feature backlog"):
+            execute(parser().parse_args(["check", *source]))
+        self.assertFalse(Issue.objects.exists())
+        for args in (arguments(self.folder / "43", self.second), source):
+            proof = execute(parser().parse_args(["check", *args]))
+            execute(parser().parse_args(["apply", *args, "--confirm", proof["confirm"]]))
+            self.assertEqual(execute(parser().parse_args(["verify", *args]))["status"], "verified")
+        parent = Issue.objects.get(project=self.first, external_id="100")
+        child = Issue.objects.get(project=self.first, external_id="101")
+        self.assertEqual((parent.state.name, parent.state.group, parent.completed_at), ("Moved", "cancelled", None))
+        self.assertEqual(
+            (child.state.name, child.state.group, child.parent_id), ("Move review", "unstarted", parent.pk)
+        )
+        proof = self.invoke("check-links")
+        self.assertEqual((proof["pairs"], proof["missing"]), (2, 2))
+        self.invoke("apply-links", "--confirm", proof["confirm"])
+        self.assertEqual(self.invoke("verify-links")["missing"], 0)
+
+    def test_reciprocal_cross_board_links_are_written_once_and_verified_independently(self):
+        self.load_boards()
+        proof = self.invoke("check-links")
+        self.assertEqual((proof["pairs"], proof["missing"]), (1, 1))
+        self.assertEqual(IssueRelation.objects.count(), 2)
+        with self.assertRaisesRegex(ImportProblem, "Missing"):
+            self.invoke("verify-links")
+        self.invoke("apply-links", "--confirm", proof["confirm"])
+        self.assertEqual(self.invoke("verify-links")["missing"], 0)
+        self.assertEqual(IssueRelation.objects.count(), 3)
+        self.assertFalse(Notification.objects.exists() or CoordinationEvent.objects.exists() or mail.outbox)
+        for board, project in self.projects.items():
+            self.assertEqual(
+                execute(parser().parse_args(["verify", *arguments(self.folder / board, project)]))["status"], "verified"
+            )
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("apply-links", "--confirm", proof["confirm"])
+        self.invoke("apply-links", "--confirm", self.invoke("check-links")["confirm"])
+        self.assertEqual(IssueRelation.objects.count(), 3)
+        relation = IssueRelation.objects.get(relation_type="relates_to")
+        self.assertEqual({relation.issue.external_id, relation.related_issue.external_id}, {"100", "200"})
+        IssueRelation.objects.filter(pk=relation.pk).update(relation_type="duplicate")
+        with self.assertRaisesRegex(ImportProblem, "relationship"):
+            self.invoke("verify-links")
+
+    def test_no_linking_to_missing_or_changed_endpoints(self):
+        self.load_boards()
+        proof = self.invoke("check-links")
+        Issue.objects.filter(external_id="200").update(external_source="other")
+        with self.assertRaisesRegex(ImportProblem, "Work item"):
+            self.invoke("apply-links", "--confirm", proof["confirm"])
+        self.assertEqual(IssueRelation.objects.count(), 2)
+
+    def test_link_verification_checks_unexpected_cross_project_edges(self):
+        self.load_boards()
+        self.invoke("apply-links", "--confirm", self.invoke("check-links")["confirm"])
+        unrelated = destination.make(
+            Issue,
+            self.second,
+            self.second.workspace.owner,
+            name="Not imported",
+            external_source="other",
+            external_id="200",
+        )
+        destination.make(
+            IssueRelation,
+            self.first,
+            self.first.workspace.owner,
+            issue=Issue.objects.get(external_id="100"),
+            related_issue=unrelated,
+            relation_type="relates_to",
+        )
+        with self.assertRaisesRegex(ImportProblem, "relationship"):
+            self.invoke("verify-links")
+
+    def test_links_between_different_project_audiences_need_explicit_pair_approval(self):
+        self.load_boards()
+        user = User.objects.create(username="additional", email="additional@example.org")
+        WorkspaceMember.objects.create(workspace=self.first.workspace, member=user, role=ROLE.MEMBER.value)
+        ProjectMember.objects.create(project=self.first, member=user, role=ROLE.MEMBER.value)
+        preview = self.invoke("check-links")
+        self.assertEqual(preview["approvals_needed"], [["42", "43"]])
+        self.assertNotIn("confirm", preview)
+        with self.assertRaisesRegex(ImportProblem, "different members"):
+            self.invoke("apply-links", "--confirm", "unchecked")
+        self.batch["allow_different_members"] = [["43", "42"]]
+        (self.folder / "batch.json").write_text(json.dumps(self.batch))
+        proof = self.invoke("check-links")
+        self.invoke("apply-links", "--confirm", proof["confirm"])
+        self.assertEqual(self.invoke("verify-links")["missing"], 0)
+
+    def test_mapped_priority_labels_have_a_native_plane_association(self):
+        data = read(self.folder / "42" / "snapshot.json")
+        data["items"][0]["column_values"][2]["text"] = "Phase A"
+        self.save_snapshot("42", data)
+        path = self.folder / "42" / "mapping.json"
+        config = read(path)
+        config["columns"]["42"]["p"]["values"]["Phase A"] = {"label": "Phase A", "color": "#336699"}
+        path.write_text(json.dumps(config))
+        self.load_boards()
+        label = Label.objects.get(name="Phase A")
+        self.assertEqual(label.color, "#336699")
+        self.assertEqual(IssueLabel.objects.get(label=label).issue.external_id, "100")
+        self.assertEqual(Issue.objects.get(external_id="100").priority, "none")
+        self.assertEqual(Issue.objects.get(external_id="200").priority, "high")
 
 
 @override_settings(WEB_URL="http://localhost", APP_BASE_URL=None)

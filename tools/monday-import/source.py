@@ -8,6 +8,8 @@ import shutil
 import sys
 import tempfile
 import time
+from functools import lru_cache
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -157,6 +159,80 @@ def board_record(fetch, query, board_id):
     return by_id(fetch(query, id=board_id)["boards"], [board_id])[board_id]
 
 
+@lru_cache(maxsize=None)
+def _read_profile(path):
+    profile = read(Path(path))
+    for key in ("projects_workspace", "secondary_workspace", "secondary_budget"):
+        require(isinstance(profile.get(key), str) and profile[key].strip(), f"Missing import profile field: {key}")
+        profile[key] = profile[key].strip()
+    require(profile["secondary_budget"].casefold() not in ("budget plan", "time off"), "Overlapping archive titles")
+    return profile
+
+
+def import_profile():
+    if path := os.environ.get("MONDAY_IMPORT_PROFILE"):
+        return _read_profile(path)
+    # Synthetic defaults for the offline tests. The CLI requires an explicit profile.
+    return {"projects_workspace": "Projects", "secondary_workspace": "Product", "secondary_budget": "Product Budget"}
+
+
+def project_archives():
+    return {"budgets": ("Budget Plan", import_profile()["secondary_budget"]), "time-off": ("Time off",)}
+
+
+def workspace_name(board):
+    return ((board.get("workspace") or {}).get("name") or "").strip().casefold()
+
+
+def required_project_name(board):
+    if board.get("type") == "board" and board["name"].strip().casefold() == "tasks":
+        for workspace in ("My Team", import_profile()["secondary_workspace"]):
+            if workspace_name(board) == workspace.casefold():
+                return f"{workspace} Tasks"
+    return None
+
+
+def inventory_only(board):
+    return (
+        board.get("type") == "board"
+        and workspace_name(board) == "my team"
+        and board["name"].strip().casefold() == "capacity"
+    )
+
+
+def board_is_empty(fetch, board):
+    if board["state"] != "active" or board["items_count"] != 0:
+        return False
+    page = board_record(fetch, queries.FIRST, board["id"])["items_page"]
+    if page["items"] != [] or page["cursor"]:
+        return False
+    # Board-wide posts (including their files) do not require a work item.
+    return fetch(queries.BOARD_UPDATES, id=board["id"], page=1)["boards"][0]["updates"] == []
+
+
+def archive_kind(board):
+    workspace = workspace_name(board)
+    if workspace == "crm":
+        return "crm"
+    if workspace == import_profile()["projects_workspace"].casefold():
+        name = board["name"].strip().casefold()
+        for kind, titles in project_archives().items():
+            if any(name == title.casefold() for title in titles):
+                return kind
+    return None
+
+
+def require_project_board(board, *, require_workspace=False):
+    require(not inventory_only(board), "My Team / Capacity is inventory-only, not a Plane project")
+    kind = archive_kind(board)
+    require(not kind, f"This board is archive-only. Run archive-{kind} outside Plane")
+    if require_workspace:
+        require(
+            "workspace" in board and (not board.get("workspace_id") or workspace_name(board)),
+            "Cannot identify the Monday workspace. Capture a fresh snapshot before importing",
+        )
+
+
 def item_details(fetch, item):
     item_id = item["id"]
     require(item["state"] == "active", f"Item {item_id} is no longer active")
@@ -211,9 +287,49 @@ def item_files(item):
         yield from post["assets"] or []
 
 
-def capture(fetch, board_id):
+def block_content(block):
+    value = block["content"]
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def image_asset(block):
+    if block.get("type") == "image":
+        value = block_content(block)
+        if isinstance(value, dict) and value.get("assetId") is not None:
+            return number(str(value["assetId"]))
+    return None
+
+
+class AssetReferences(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.ids = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("a", "img") and (asset := dict(attrs).get("data-asset_id")):
+            self.ids.add(number(asset))
+
+
+def referenced_files(item):
+    ids = {key for block in item["blocks"] if (key := image_asset(block))}
+    for post in all_posts(item):
+        if "data-asset_id" in (post["body"] or "").lower():
+            parser = AssetReferences()
+            parser.feed(post["body"])
+            parser.close()
+            ids.update(parser.ids)
+    return ids
+
+
+def capture(fetch, board_id, *, recover_assets=(), optional_assets=(), board=None):
     owner = account(fetch)
-    board = board_record(fetch, queries.BOARD, board_id)
+    board = board or board_record(fetch, queries.BOARD, board_id)
+    require(board["id"] == board_id, "Board ID changed during capture")
     require(board["state"] == "active", "Only active boards can be captured")
     require(board["type"] == "board", "Select the parent board; its subitems are captured automatically")
     first = board_record(fetch, queries.FIRST, board_id)["items_page"]
@@ -246,13 +362,38 @@ def capture(fetch, board_id):
             key = number(asset["id"])
             require(files.setdefault(key, asset.copy()) == asset, f"Inconsistent metadata for file {key}")
 
+    board_posts = numbered(lambda page: fetch(queries.BOARD_UPDATES, id=board_id, page=page)["boards"][0]["updates"])
+    for post in all_posts({"updates": board_posts}):
+        authors.add(post["creator_id"])
+        for asset in post["assets"] or []:
+            key = number(asset["id"])
+            require(files.setdefault(key, asset.copy()) == asset, f"Inconsistent metadata for file {key}")
+
     users = {}
     for group in batches(sorted(x for x in authors if x and x.isdecimal())):
         users.update(by_id(fetch(queries.USERS, ids=group)["users"]))
-    board_posts = numbered(lambda page: fetch(queries.BOARD_UPDATES, id=board_id, page=page)["boards"][0]["updates"])
-    for post in all_posts({"updates": board_posts}):
-        for asset in post["assets"] or []:
-            files[number(asset["id"])] = asset.copy()
+        missing = sorted(set(group) - users.keys())
+        if missing:
+            inactive = by_id(fetch(queries.INACTIVE_USERS, ids=missing)["users"])
+            require(inactive.keys() <= set(missing), "Unexpected inactive Monday identity")
+            for key, person in inactive.items():
+                users[key] = {"id": key, "name": person["name"], "inactive": True}
+
+    # A pasted post may point at another board. Only fetch explicitly reviewed IDs
+    # through Monday's asset API, never a URL from the post or document itself.
+    required = {number(key) for key in recover_assets}
+    optional = {number(key) for key in optional_assets}
+    require(required.isdisjoint(optional), "Choose one recovery policy per asset")
+    approved = required | optional
+    if approved:
+        referenced = {key for item in items for key in referenced_files(item)}
+        require(approved <= referenced, f"Assets not referenced by this board: {sorted(approved - referenced)}")
+        for group in batches(sorted(approved - files.keys())):
+            found = by_id(fetch(queries.ASSETS, ids=group)["assets"])
+            require(found.keys() <= set(group), "Unexpected Monday asset during recovery")
+            missing = (required & set(group)) - found.keys()
+            require(not missing, f"Unexpected Monday records; missing: {sorted(missing)}")
+            files.update(found)
     require(board == board_record(fetch, queries.BOARD, board_id), "Board changed during capture; freeze and retry")
     return {
         "api_version": queries.API_VERSION,
@@ -262,6 +403,8 @@ def capture(fetch, board_id):
         "users": users,
         "board_updates": board_posts,
         "files": files,
+        "recover_assets": sorted(required),
+        "optional_assets": sorted(optional),
     }
 
 
@@ -290,7 +433,7 @@ def download(url, destination, size):
         raise ImportProblem(f"Download failed for asset {destination.name}") from None
 
 
-def snapshot(folder, board_id, fetch=request, transfer=download):
+def snapshot(folder, board_id, fetch=request, transfer=download, *, recover_assets=(), optional_assets=(), board=None):
     """Finalize the manifest only after every asset has been downloaded."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not (folder / "snapshot.json").exists(), "Snapshot already exists; choose a fresh directory")
@@ -301,9 +444,14 @@ def snapshot(folder, board_id, fetch=request, transfer=download):
             data["board"]["id"] == board_id and data["account"]["id"] == account(fetch)["id"],
             "Pending snapshot belongs to another account or board",
         )
+        require(
+            set(data.get("recover_assets", [])) == set(recover_assets)
+            and set(data.get("optional_assets", [])) == set(optional_assets),
+            "Recovery IDs changed; use a fresh folder",
+        )
     else:
         require(not any(folder.iterdir()), "Choose an empty snapshot directory")
-        data = capture(fetch, board_id)
+        data = capture(fetch, board_id, recover_assets=recover_assets, optional_assets=optional_assets, board=board)
         dump(partial, data)
     directory = folder / "files"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -337,7 +485,7 @@ def snapshot(folder, board_id, fetch=request, transfer=download):
                     path.rename(directory / key)
         # A long transfer or a resumed snapshot can outlive the metadata it started with.
         if board_record(fetch, queries.BOARD, board_id) != data["board"]:
-            refreshed = capture(fetch, board_id)
+            refreshed = capture(fetch, board_id, recover_assets=recover_assets, optional_assets=optional_assets)
             require(
                 refreshed["account"]["id"] == data["account"]["id"] and refreshed["files"] == files,
                 "Attachment inventory changed during download; freeze edits and recapture in a fresh directory",

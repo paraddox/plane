@@ -18,10 +18,44 @@ query Inventory($state: State!, $page: Int!, $workspaces: [ID]) {
 }
 """
 
+# Board.access_level describes only the caller, not the other account users.
+ACCESS_USERS = """
+query AccessUsers($page: Int!) {
+  users(page: $page, status: [ACTIVE], user_kind: {in: [BASIC]}) {
+    id name email kind status is_deleted is_email_confirmed
+    teams { id }
+  }
+}
+"""
+
+ACCESS_BOARD = """
+query AccessBoard($id: ID!, $page: Int!) {
+  boards(ids: [$id], hierarchy_types: [classic, multi_level]) {
+    id board_kind workspace_id permissions
+    owners { id }
+    subscribers { id }
+    team_owners(page: $page) { id }
+    team_subscribers(page: $page) { id }
+  }
+}
+"""
+
+ACCESS_WORKSPACE = """
+query AccessWorkspace($id: ID!, $page: Int!) {
+  workspaces(ids: [$id]) {
+    id kind
+    users_subscribers(page: $page) { id }
+    owners_subscribers(page: $page) { id }
+    teams_subscribers(page: $page) { id }
+    team_owners_subscribers(page: $page) { id }
+  }
+}
+"""
+
 BOARD = """
 query Board($id: ID!) {
   boards(ids: [$id], hierarchy_types: [classic, multi_level]) {
-    id name url state type board_kind workspace_id hierarchy_type items_count updated_at description
+    id name url state type board_kind workspace_id workspace { name } hierarchy_type items_count updated_at description
     groups { id title position color }
     columns { id title type settings }
   }
@@ -145,6 +179,21 @@ query Users($ids: [ID!]!) {
   users(ids: $ids) { id name email }
 }
 """
+
+INACTIVE_USERS = """
+query InactiveUsers($ids: [ID!]!) {
+  users(ids: $ids, status: [INACTIVE]) { id name }
+}
+"""
+
+ASSETS = (
+    ASSET
+    + """
+query ReferencedAssets($ids: [ID!]!) {
+  assets(ids: $ids) { ...File }
+}
+"""
+)
 
 DOWNLOAD = """
 query Download($ids: [ID!]!) {

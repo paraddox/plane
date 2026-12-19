@@ -61,6 +61,10 @@ export const coreRoutes: RouteConfigEntry[] = [
 
         // Workspace Home
         route(":workspaceSlug", "./(all)/[workspaceSlug]/(projects)/page.tsx"),
+        route(
+          ":workspaceSlug/file-references/:referenceId",
+          "./(all)/[workspaceSlug]/(projects)/file-references/[referenceId]/page.tsx"
+        ),
 
         // Active Cycles
         layout("./(all)/[workspaceSlug]/(projects)/active-cycles/layout.tsx", [

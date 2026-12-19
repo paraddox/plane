@@ -1,4 +1,4 @@
-"""Convert imported placeholders in place. Never call the invitation or email endpoints."""
+"""Manual activation for imported members. Never call the invitation or email endpoints."""
 
 import json
 import os
@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import timedelta
 from urllib.parse import urlencode, urlsplit
 
+from access import email_domains
 from destination import fingerprint
 from django.conf import settings
 from django.core import signing
@@ -43,7 +44,17 @@ def site():
     return origin
 
 
-def pending(project, expected, *, converting=False, lock=False):
+def monday_email(person, domains):
+    email = (person.get("email") or "").strip().lower()
+    try:
+        validate_email(email)
+    except ValidationError:
+        raise ImportProblem(f"Invalid or missing Monday email for {person['id']}") from None
+    require(email.rsplit("@", 1)[1] in domains, "Unexpected Monday email domain")
+    return email
+
+
+def pending(workspace_id, expected, projects, *, converting=False, lock=False):
     users = User.objects.filter(
         pk__in=expected,
         is_active=True,
@@ -66,22 +77,25 @@ def pending(project, expected, *, converting=False, lock=False):
     require(not converting or len(members) == len(expected), "Missing or ineligible placeholder account")
     members = [u for u in members if not (u.has_usable_password() or u.last_login or u.last_login_time)]
     require(not converting or len(members) == len(expected), "A placeholder already has sign-in history or a password")
-    for model, field, target in (
-        (WorkspaceMember, "workspace_id", project.workspace_id),
-        (ProjectMember, "project_id", project.pk),
-    ):
+    for model, field in ((WorkspaceMember, "workspace_id"), (ProjectMember, "project_id")):
         memberships = model.objects.filter(member__in=members, is_active=True)
         if lock:
             memberships = memberships.select_for_update()
         actual = defaultdict(set)
         for member_id, target_id, role in memberships.values_list("member_id", field, "role"):
-            actual[member_id].add((target_id, role))
-        members = [u for u in members if actual[u.pk] == {(target, ROLE.MEMBER.value)}]
+            actual[member_id].add((str(target_id), role))
+        eligible = []
+        for user in members:
+            scope = [str(workspace_id)] if model == WorkspaceMember else projects[str(user.pk)]
+            roles = scope if isinstance(scope, dict) else dict.fromkeys(scope, ROLE.MEMBER.value)
+            if roles and actual[user.pk] == set(roles.items()):
+                eligible.append(user)
+        members = eligible
         require(not converting or len(members) == len(expected), "Unexpected membership or role")
     return members
 
 
-def save_links(output, origin, project, members):
+def save_links(output, origin, workspace_id, members, projects):
     expires = timezone.now().replace(microsecond=0) + timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT)
     links = []
     for user in sorted(members, key=lambda u: u.email):
@@ -96,7 +110,11 @@ def save_links(output, origin, project, members):
         )
     # Bind refreshes to the exact accounts converted on this instance, not editable email strings.
     receipt = signing.Signer(salt="monday-import.accounts").sign_object(
-        {"project": str(project.pk), "users": {str(u.pk): u.email for u in members}}
+        {
+            "workspace": str(workspace_id),
+            "projects": {str(u.pk): projects[str(u.pk)] for u in members},
+            "users": {str(u.pk): u.email for u in members},
+        }
     )
     result = {"links": len(links), "expires_at": expires.isoformat(), "site": origin, "output": str(output)}
     data = {"expires_at": result["expires_at"], "accounts": links, "receipt": receipt}
@@ -121,17 +139,13 @@ def convert(args, target):
     origin = site()
     accounts = target.plan["accounts"]
     expected = {str(target.user(address).pk): address for address in accounts}
-    members = pending(target.project, expected, converting=True, lock=writing)
-    domain = args.email_domain.lower().strip()
+    projects = {key: [str(target.project.pk)] for key in expected}
+    members = pending(target.project.workspace_id, expected, projects, converting=True, lock=writing)
+    domains = email_domains(args.email_domain)
     destinations = {}
     for user in members:
         person = accounts[user.email]
-        email = (person.get("email") or "").strip().lower()
-        try:
-            validate_email(email)
-        except ValidationError:
-            raise ImportProblem(f"Invalid or missing Monday email for {person['id']}") from None
-        require(email.rsplit("@", 1)[1] == domain and domain != "plane.invalid", "Unexpected Monday email domain")
+        email = monday_email(person, domains)
         require(user.display_name == person["name"], f"Placeholder name differs from Monday user {person['id']}")
         destinations[user.pk] = email
     emails = set(destinations.values())
@@ -139,8 +153,8 @@ def convert(args, target):
     require(
         not User.objects.annotate(address=Lower("email")).filter(address__in=emails).exists(), "Email already in Plane"
     )
-    digest = fingerprint([target.digest, origin, domain, settings.PASSWORD_RESET_TIMEOUT])
-    result = {"target": target.identity, "accounts": len(members), "email_domain": domain, "site": origin}
+    digest = fingerprint([target.digest, origin, domains, settings.PASSWORD_RESET_TIMEOUT])
+    result = {"target": target.identity, "accounts": len(members), "email_domains": domains, "site": origin}
     if not writing:
         return dict(result, status="ready", confirm=digest, lifetime_seconds=settings.PASSWORD_RESET_TIMEOUT)
     require(args.confirm == digest, "Accounts or target changed. Run check-accounts again")
@@ -152,7 +166,9 @@ def convert(args, target):
         is_onboarded=True,
         onboarding_step=dict.fromkeys(get_default_onboarding(), True),
     )
-    return dict(result, status="converted", **save_links(args.output, origin, target.project, members))
+    return dict(
+        result, status="converted", **save_links(args.output, origin, target.project.workspace_id, members, projects)
+    )
 
 
 def refresh(previous, output):
@@ -164,10 +180,24 @@ def refresh(previous, output):
     with transaction.atomic(durable=True):
         with connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
-        project = Project.objects.filter(pk=receipt["project"], archived_at=None, workspace__deleted_at=None).first()
-        require(project, "Activation project is missing or archived")
-        members = pending(project, receipt["users"])
+        active = Project.objects.filter(archived_at=None, workspace__deleted_at=None)
+        if "project" in receipt:
+            # The original pilot issued a signed receipt for a single project.
+            project = active.filter(pk=receipt["project"]).first()
+            require(project, "Activation project is missing or archived")
+            workspace_id = project.workspace_id
+            projects = {key: [str(project.pk)] for key in receipt["users"]}
+        else:
+            workspace_id = receipt["workspace"]
+            projects = receipt["projects"]
+        active_ids = {str(pk) for pk in active.filter(workspace_id=workspace_id).values_list("pk", flat=True)}
+        members = pending(workspace_id, receipt["users"], projects)
+        members = [u for u in members if set(projects[str(u.pk)]) <= active_ids]
         skipped = len(receipt["users"]) - len(members)
         if not members:
             return {"status": "no eligible accounts", "links": 0, "skipped": skipped}
-        return {"status": "refreshed", "skipped": skipped, **save_links(output, site(), project, members)}
+        return {
+            "status": "refreshed",
+            "skipped": skipped,
+            **save_links(output, site(), workspace_id, members, projects),
+        }

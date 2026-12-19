@@ -21,9 +21,35 @@ from plane.app.views import (
     WorkspaceAssetDownloadEndpoint,
     ProjectAssetDownloadEndpoint,
 )
+from plane.app.views.asset.reference import (
+    AttachmentReferenceEndpoint,
+    CreateAttachmentReferenceEndpoint,
+    DismissProjectAccessRequestEndpoint,
+    ProjectAccessRequestEndpoint,
+)
 
 
 urlpatterns = [
+    path(
+        "workspaces/<str:slug>/projects/<uuid:project_id>/issues/<uuid:issue_id>/attachments/<uuid:asset_id>/reference/",
+        CreateAttachmentReferenceEndpoint.as_view(),
+        name="create-attachment-reference",
+    ),
+    path(
+        "workspaces/<str:slug>/file-references/<uuid:reference_id>/",
+        AttachmentReferenceEndpoint.as_view(),
+        name="attachment-reference",
+    ),
+    path(
+        "workspaces/<str:slug>/projects/<uuid:project_id>/access-requests/",
+        ProjectAccessRequestEndpoint.as_view(),
+        name="project-access-requests",
+    ),
+    path(
+        "workspaces/<str:slug>/projects/<uuid:project_id>/access-requests/<uuid:pk>/",
+        DismissProjectAccessRequestEndpoint.as_view(),
+        name="dismiss-project-access-request",
+    ),
     path(
         "workspaces/<str:slug>/file-assets/",
         FileAssetEndpoint.as_view(),

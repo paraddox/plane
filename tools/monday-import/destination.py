@@ -15,6 +15,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from plane.coordination.modes import lock_project_modes
 from plane.db.models import (
+    AttachmentReference,
     FileAsset,
     Issue,
     IssueAssignee,
@@ -36,7 +37,7 @@ from plane.db.models.coordination import CoordinationEvent
 from plane.db.models.project import ROLE, ProjectNetwork
 from plane.settings.storage import S3Storage
 from plane.utils.path_validator import sanitize_filename
-from planning import linked_comment
+from planning import linked_comment, linked_html
 from source import ImportProblem, digest, require
 
 # The slim API image has no system MIME database for these formats.
@@ -89,18 +90,20 @@ def attachment_attrs(asset):
     mime = FILE_TYPES.get(Path(name).suffix.lower()) or mimetypes.guess_type(name)[0] or "application/octet-stream"
     require(
         0 < size <= settings.ATTACHMENT_SIZE_LIMIT,
-        f"Asset {asset['id']} outside Plane ATTACHMENT_SIZE_LIMIT ({size} bytes)",
+        f"Asset {asset['id']} outside Plane ATTACHMENT_SIZE_LIMIT "
+        f"({size} bytes; limit {settings.ATTACHMENT_SIZE_LIMIT})",
     )
     require(mime in settings.WORK_ITEM_ATTACHMENT_MIME_TYPES, f"Asset {asset['id']}: Plane does not allow {mime}")
     return {"name": name, "size": size, "type": mime}
 
 
 class Destination:
-    def __init__(self, plan, workspace, project_id, operator, *, writing=False, verifying=False):
+    def __init__(self, plan, workspace, project_id, operator, *, writing=False, verifying=False, proposed=None):
         self.plan = plan
         self.source = plan["source"]
         self.storage = None
         self.staged = []
+        self.reference_assets = {}
         projects = Project.objects.filter(
             pk=project_id, workspace__slug=workspace, workspace__deleted_at=None, archived_at=None
         ).select_related("workspace")
@@ -109,12 +112,18 @@ class Destination:
             projects = projects.select_for_update(of=("self",))
         self.project = project = projects.first()
         require(project, "Target project not found or archived")
+        if expected := plan["report"].get("required_project_name"):
+            require(
+                project.name == expected,
+                f"Monday board {plan['report']['board_id']} requires Plane project '{expected}'",
+            )
         if writing:
             with connection.cursor() as cursor:
                 lock_board(cursor, project.workspace_id, self.source)
-        if plan["board_kind"] != "public":
+        if "access" in plan or plan["board_kind"] != "public":
             require(
-                project.network == ProjectNetwork.SECRET.value, "Use a private project for private/shareable boards"
+                project.network == ProjectNetwork.SECRET.value,
+                "Use a private project for permission-mapped or private/shareable boards",
             )
         require(
             not ProjectExecutionPolicy.objects.filter(project=project, enabled=True).exists(),
@@ -149,6 +158,16 @@ class Destination:
             if email == normal(operator) and member.role == ROLE.ADMIN.value:
                 self.operator = member.member
         require(self.operator, "Operator must be a human project admin and active workspace member")
+        self.roles = roles
+        if "access" in plan and proposed is None:
+            expected = {normal(p["email"]): ROLE[p["role"].upper()].value for p in plan["access"]["members"].values()}
+            expected[normal(operator)] = ROLE.ADMIN.value
+            actual = {email: roles[str(user.pk)] for email, user in self.users.items()}
+            require(
+                actual == expected and len(actual) == len(roles),
+                f"Board {plan['report']['board_id']}: project audience or roles differ from the Monday mapping",
+            )
+        proposed = proposed or ()
         self.states = {state.name: state for state in State.objects.filter(project=project)}
         self.default = next((s for s in self.states.values() if s.default), None)
         self.issue_type = IssueType.objects.filter(
@@ -175,7 +194,7 @@ class Destination:
                 problems.add(str(exc))
             people = [row["author"], *row["assignees"], *(c["author"] for c in row["comments"])]
             for email in people:
-                if email is not None and normal(email) not in self.users:
+                if email is not None and normal(email) not in self.users and normal(email) not in proposed:
                     problems.add(f"Not an active project member: {email}. Map the user or explicitly use null")
             for key in row["files"]:
                 try:
@@ -215,15 +234,58 @@ class Destination:
     def state(self, row):
         state = self.states.get(row["state"]) if "state" in row else self.default
         require(state, f"Missing Plane state {row.get('state', '(default)')}; available: {', '.join(self.states)}")
+        if group := self.plan["report"]["required_state_groups"].get(state.name):
+            require(state.group == group, f"Plane state '{state.name}' must be in the {group} group")
         return state
 
-    def check_bytes(self, path, key):
+    def check_bytes(self, path, key, *, expected=None):
         if not self.storage:
             self.storage = S3Storage()
         response = self.storage.s3_client.get_object(Bucket=self.storage.aws_storage_bucket_name, Key=path)
         with closing(response["Body"]) as stream:
             actual = digest(stream)
-        require(actual == self.plan["files"][key]["sha256"], f"Stored attachment {key} has different contents")
+        require(
+            actual == (expected or self.plan["files"][key]["sha256"]), f"Stored attachment {key} has different contents"
+        )
+
+    def resolve_references(self, *, writing=False, check_bytes=True):
+        account = self.source.rsplit(":", 1)[0]
+        for key, ref in sorted(self.plan.get("references", {}).items()):
+            origin = f"{account}:{ref['board_id']}"
+            candidates = (
+                AttachmentReference.eligible_assets(self.project.workspace_id)
+                .filter(
+                    issue__external_source=origin,
+                    issue__external_id=ref["item_id"],
+                    external_source=origin,
+                    external_id=key,
+                )
+                .exclude(project=self.project)
+            )
+            if writing:
+                candidates = candidates.select_for_update(of=("self",))
+            found = list(candidates)
+            require(
+                len(found) == 1 and found[0].size == ref["size"],
+                f"Missing or ambiguous source for attachment {key}. Verify board {ref['board_id']} first",
+            )
+            asset = found[0]
+            if check_bytes:
+                self.check_bytes(asset.asset.name, key, expected=ref["sha256"])
+            self.reference_assets[key] = asset
+        if self.reference_assets:
+            self.digest = fingerprint([self.digest, {key: a.pk for key, a in self.reference_assets.items()}])
+
+    def reference_urls(self, *, create=False):
+        result = {}
+        for key, asset in self.reference_assets.items():
+            if create:
+                reference, _ = AttachmentReference.objects.get_or_create(asset=asset)
+            else:
+                reference = AttachmentReference.objects.filter(asset=asset).first()
+                require(reference, f"Missing attachment reference {key}")
+            result[key] = reference.path(self.project.workspace.slug)
+        return result
 
     def attach(self, issue, key, folder):
         if not self.storage:
@@ -259,6 +321,7 @@ class Destination:
 
     def write(self, folder):
         project = self.project
+        references = self.reference_urls(create=True)
         modules = {
             key: make(Module, project, self.operator, name=name, external_source=self.source, external_id=key)
             for key, name in reversed(self.plan["modules"].items())
@@ -309,6 +372,11 @@ class Destination:
             for key in row["labels"]:
                 make(IssueLabel, project, self.operator, issue=issue, label=labels[key])
             urls = {key: self.attach(issue, key, folder) for key in row["files"]}
+            urls.update({key: references[key] for key in row.get("file_references", [])})
+            # Only replace href attributes after the file records exist. Keep the
+            # stripped text, imported timestamps and manual contract untouched.
+            if "<a data-monday-asset=" in row["html"]:
+                Issue.objects.filter(pk=issue.pk).update(description_html=linked_html(row["html"], urls, urls))
             comments = {}
             for post in row["comments"]:
                 writer = self.user(post["author"])
@@ -401,6 +469,9 @@ class Destination:
             if check_bytes:
                 self.check_bytes(asset.asset.name, asset.external_id)
         require(not files, "Missing attachments")
+        if self.plan.get("references") and not self.reference_assets:
+            self.resolve_references(check_bytes=check_bytes)
+        references = self.reference_urls()
         comments = indexed(
             records(IssueComment).select_related("description"),
             {post["id"] for row in rows for post in row["comments"]},
@@ -408,6 +479,7 @@ class Destination:
         )
         for row in rows:
             key = row["id"]
+            attachments[key].update({k: references[k] for k in row.get("file_references", [])})
             issue = issues[key]
             state = self.state(row)
             completion = row.get("completed_at") if state.group == "completed" else None
@@ -417,7 +489,7 @@ class Destination:
                 and issue.name == row["name"]
                 and issue.state_id == state.pk
                 and issue.completed_at == (datetime.fromisoformat(completion) if completion else None)
-                and issue.description_html == row["html"]
+                and issue.description_html == linked_html(row["html"], attachments[key], attachments[key])
                 and issue.created_by_id == self.user(row["author"]).pk
                 and issue.priority == row.get("priority", "none")
                 and dates(issue, row)
@@ -453,15 +525,41 @@ class Destination:
                     and comment.parent_id == (comments[post["parent"]].pk if post["parent"] else None),
                     f"Comment mismatch: {post['id']}",
                 )
-        actual = IssueRelation.objects.filter(project=project, issue__external_source=self.source).values_list(
-            "issue_id", "related_issue_id", "relation_type"
-        )
+        # Cross-project edges are checked as a complete set in verify-links.
+        actual = IssueRelation.objects.filter(
+            project=project, issue__external_source=self.source, related_issue__project=project
+        ).values_list("issue_id", "related_issue_id", "relation_type")
         expected = [(issues[a].pk, issues[b].pk, kind) for a, b, kind in self.plan["relations"]]
         require(sorted(actual) == sorted(expected), "Relationship mismatch")
         require(
             not CoordinationEvent.objects.filter(project=project, issue__external_source=self.source).exists(),
             "Unexpected coordination events",
         )
+        return issues
+
+
+def check_move_destinations(target, writing):
+    moves = target.plan["report"].get("feature_backlog_moves")
+    if not moves or not moves["matches"]:
+        return
+    expected = {key for keys in moves["matches"].values() for key in keys}
+    account = target.source.rsplit(":", 1)[0]
+    issues = Issue.objects.filter(
+        workspace_id=target.project.workspace_id,
+        project__archived_at__isnull=True,
+        project__deleted_at__isnull=True,
+        external_source=f"{account}:{moves['board_id']}",
+        external_id__in=expected,
+        archived_at__isnull=True,
+        is_draft=False,
+    ).exclude(project=target.project)
+    if writing:
+        issues = issues.select_for_update(of=("self",))
+    found = list(issues.values_list("external_id", "project_id"))
+    require(
+        len(found) == len(expected) and {key for key, _ in found} == expected and len({pk for _, pk in found}) == 1,
+        "Import and verify the Feature backlog project first; a move destination is missing or ambiguous",
+    )
 
 
 def run(args, plan):
@@ -475,6 +573,8 @@ def run(args, plan):
             with connection.cursor() as cursor:
                 cursor.execute("SET TRANSACTION READ ONLY")
         target = Destination(plan, args.workspace, args.project, args.operator, writing=writing, verifying=verifying)
+        check_move_destinations(target, writing)
+        target.resolve_references(writing=writing)
         if accounts:
             from accounts import convert
 
