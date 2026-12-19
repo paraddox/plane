@@ -10,7 +10,7 @@ import migrate
 import queries
 from access import capture_access, prepare_access, project_access, reference_index
 from planning import build_plan, linked_comment, load_order, mapping
-from source import ImportProblem, capture, read
+from source import ImportProblem, capture, dump, read
 from test_migration import fetch, pilot
 from test_migration import setUpModule as setUpModule
 
@@ -64,6 +64,48 @@ def access_for(snapshots):
         },
         "references": reference_index(snapshots, []),
     }
+
+
+class QuotaTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.batch = Path(temp.name)
+        pilot(self.batch / "42")
+        dump(self.batch / "access.json", access_for({"42": read(self.batch / "42/snapshot.json")}))
+
+    def estimate(self, *args):
+        return migrate.execute(migrate.parser().parse_args(["quota", str(self.batch), *args]))
+
+    def test_quota_is_offline_by_default_and_accounts_for_files_and_permissions(self):
+        with patch("migrate.request", side_effect=AssertionError("unexpected network call")):
+            result = self.estimate()
+            self.assertEqual(result["status"], "unknown")
+            # Board: account, three board reads, first IDs, items, formulas, board updates, users.
+            # Access: account, workspace, board, one user page and its empty terminator.
+            self.assertEqual(result["minimum_requests"], 9 + 5)
+            self.assertEqual(result["cold_requests"], 9 + 5 + 1)
+            self.assertEqual(result["reusable_files"], 1)
+            self.assertTrue(self.estimate("--remaining-calls", "0")["blockers"])
+            self.assertEqual(self.estimate("--remaining-calls", "14")["status"], "estimate_fits")
+            (self.batch / "42/files/900").unlink()
+            self.assertEqual(self.estimate("--remaining-calls", "14")["status"], "insufficient")
+
+    def test_quota_query_checks_identity_and_never_guesses_an_unavailable_balance(self):
+        current = fetch(queries.ACCOUNT)
+        current["platform_api"] = {"daily_limit": {"total": 1000, "consumption": 999}}
+        with patch("migrate.request", return_value=current) as api:
+            result = self.estimate("--check-account")
+            api.assert_called_once_with(queries.QUOTA)
+            self.assertEqual(result["remaining_calls"], 1)
+            self.assertTrue(result["blockers"])
+            current["platform_api"]["daily_limit"]["consumption"] = None
+            unavailable = self.estimate("--check-account")
+            self.assertEqual(unavailable["status"], "unknown")
+            self.assertTrue(unavailable["blockers"])
+            current["account"]["id"] = "999"
+            with self.assertRaisesRegex(ImportProblem, "account"):
+                self.estimate("--check-account")
 
 
 class AccessTests(unittest.TestCase):

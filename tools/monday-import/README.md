@@ -104,8 +104,10 @@ python3 tools/monday-import/migrate.py plan "$DATA" --preview > "$DATA/preview.j
 
 The snapshot reads the board, not the whole account. It includes completed tasks that are still
 on the board. It enumerates IDs before retrieving details, collects classic and nested subitems,
-then downloads asset bytes to `files/<id>`. An API error with partial data stops capture. When
-Monday requests a rate-limit delay the tool waits that long. If file download stops, repeat
+then downloads asset bytes to `files/<id>`. An API error with partial data stops capture.
+Short rate limits follow Monday's reset time. A daily-limit error or a retry delay at least
+as long as a [board cursor's lifetime](https://developer.monday.com/api-reference/docs/querying-board-items)
+stops capture instead of sleeping with stale cursors. If file download stops, repeat
 `snapshot` with the same account, board and directory to resume from `pending.json`. Completed
 files are checked against their saved hashes before reuse. If a file is damaged, move that
 file out of the staging directory and resume to download it again.
@@ -382,6 +384,50 @@ a password or signed in, or whose account, address or memberships no longer qual
 recipient does not block the rest. No file is written when nobody qualifies. Previous links
 can still work until expiry or first successful password setup. Delete the private files after
 everyone has joined.
+
+## Budget the source refresh before cutover
+
+Keep the verified rehearsal snapshots and their `files/` folders private. Do not run a
+second full download on the day of migration. Archive excluded boards separately, then
+budget the project refresh using the previous batch (`access.json` and board directories).
+Include a separate pilot with `--reference-snapshot` only if refreshing it too.
+
+```sh
+python3 "$IMPORTER" quota "$PREVIOUS_BATCH" --reference-snapshot "$PREVIOUS_PILOT"
+```
+
+By default this is offline. It checks cached file hashes and estimates GraphQL requests
+per board, permissions, and the total with and without file reuse. To compare against a
+known **remaining** daily balance, add `--remaining-calls NUMBER`. Alternatively add
+`--check-account` for one read of [Monday's daily usage](https://developer.monday.com/api-reference/reference/platform-api)
+where available. A missing balance is unknown, not zero or a fresh daily allowance.
+An insufficient balance or an unavailable `--check-account` balance exits nonzero.
+An estimate that fits is not a reservation:
+additional pages, edits, retries, other integrations and complexity charges can consume
+more. Inventory and archive calls are separate. [Daily limits](https://developer.monday.com/api-reference/docs/rate-limits)
+reset at 00:00 UTC. Stage boards in separate windows if needed.
+
+1. Keep the existing system available. Agree a source edit freeze for the final capture.
+   Refresh into **new** directories, using the same reviewed recovery flags per board:
+
+   ```sh
+   python3 "$IMPORTER" snapshot --board "$BOARD" \
+     --reuse-files-from "$PREVIOUS_BATCH/$BOARD" "$BATCH/$BOARD"
+   ```
+
+   Every refresh reads current items, comments, file metadata and IDs. Only bytes with
+   identical account, board, asset metadata and SHA-256 are reused. Missing, changed or
+   damaged cache entries are downloaded. Review the new mapping against the previous
+   mapping, including approved move links. Never reuse old access rules or Plane IDs.
+
+2. Keep finished snapshots across quota resets. If capture stopped during metadata reads,
+   restart that board with fresh cursors. For a pending download, resume as above. Recheck
+   the full inventory, including subitem boards, after the freeze. Recapture changed boards;
+   timestamps alone cannot establish that all comments or permissions are current.
+3. Capture permissions, then **unset the Monday token**. Run `plan-batch`, review the
+   results and check file hashes before touching the destination. Project loading, link
+   creation, account provisioning and verification are entirely offline from Monday.
+   Do not retire the source or switch users until the destination passes verification.
 
 ## Batch cutover
 
