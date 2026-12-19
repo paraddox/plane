@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import destination
 from django.conf import settings
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
-from django.core import mail
+from django.core import mail, signing
 from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
@@ -511,6 +511,51 @@ class BatchImportTests(TransactionTestCase):
         self.assertEqual(ProjectMember.objects.get(member=user, project=self.second).role, ROLE.MEMBER.value)
         refresh = ["refresh-activations", str(self.output), "--output", str(self.folder / "refresh.json")]
         self.assertEqual(execute(parser().parse_args(refresh))["links"], 2)
+        self.assertFalse(mail.outbox or Notification.objects.exists())
+
+    def test_carry_unclaimed_pilot_account_only_with_reviewed_receipt_and_grants(self):
+        permissions = self.permissions()
+        permissions["users"]["4"] = person("4")
+        permissions["boards"]["42"]["owners"].append("4")
+        permissions["boards"]["43"]["subscribers"].append("4")
+        dump(self.folder / "access.json", permissions)
+        workspace = self.first.workspace
+        prior = Project.objects.create(workspace=workspace, identifier="OLD", name="Earlier project")
+        user = User(email="member4@example.org", username="prior", display_name="Pilot member")
+        user.set_unusable_password()
+        user.save()
+        Profile.objects.create(user=user)
+        WorkspaceMember.objects.create(workspace=workspace, member=user, role=ROLE.MEMBER.value)
+        ProjectMember.objects.create(project=prior, member=user, role=ROLE.MEMBER.value)
+        previous = self.folder / "pilot-links.json"
+        receipt = signing.Signer(salt="monday-import.accounts").sign_object(
+            {"project": str(prior.pk), "users": {str(user.pk): user.email}}
+        )
+        dump(previous, {"receipt": receipt, "accounts": [{"email": "other@example.org"}]})
+        option = ["--previous-activations", str(previous)]
+        ordinary = self.invoke("check-members")
+        proof = self.invoke("check-members", *option)
+        self.assertEqual((ordinary["new_accounts"], ordinary["renewed_users"]), (1, []))
+        self.assertEqual((proof["new_accounts"], proof["renewed_users"]), (1, ["4"]))
+        self.assertFalse(self.output.exists())
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("provision-members", *option, "--confirm", ordinary["confirm"])
+        memberships = ProjectMember.objects.filter(member=user)
+        memberships.update(role=ROLE.ADMIN.value)
+        self.assertEqual(self.invoke("check-members", *option)["renewed_users"], [])
+        with self.assertRaisesRegex(ImportProblem, "changed"):
+            self.invoke("provision-members", *option, "--confirm", proof["confirm"])
+        memberships.update(role=ROLE.MEMBER.value)
+        result = self.invoke("provision-members", *option, "--confirm", proof["confirm"])
+        self.assertEqual(result["links"], 2)
+        self.assertEqual(
+            {entry["email"] for entry in read(self.output)["accounts"]}, {"shared@example.org", user.email}
+        )
+        refresh = ["refresh-activations", str(self.output), "--output", str(self.folder / "renewed.json")]
+        self.assertEqual(execute(parser().parse_args(refresh))["links"], 2)
+        memberships.filter(project=prior).update(is_active=False)
+        refresh[-1] = str(self.folder / "changed.json")
+        self.assertEqual(execute(parser().parse_args(refresh))["skipped"], 1)
         self.assertFalse(mail.outbox or Notification.objects.exists())
 
     def test_unconfirmed_accounts_need_explicit_review_and_grants_bind_to_roles(self):

@@ -504,9 +504,18 @@ Use board IDs and project UUIDs, never the shared source title, to match the pro
    Only after approval, add the exact Monday ID strings as top-level arrays
    `reviewed_unconfirmed` and `reviewed_withheld` in `batch.json`, respectively. An approval
    of withheld IDs does **not** grant them access. Rerun the preview before confirming.
-   After approval, create missing members and a single password setup link per **new** account.
-   If no accounts are new no file is written. Follow step 4 for private distribution and refresh.
+   By default, only **new** accounts get password setup links. No file is written if
+   there are no eligible recipients. Follow step 4 for private distribution and refresh.
    The importer sends no email. Distribute links manually only after verification.
+
+   **Unclaimed pilot accounts:** adding project memberships invalidates the old receipt
+   for future refreshes. To keep these users eligible, place the original signed file in
+   `$PRIVATE` and pass `--previous-activations /private/pilot-links.json` to **both**
+   `check-members` and `provision-members` before granting access. Review the
+   `renewed_users` Monday IDs alongside the new accounts. Only unclaimed users gaining
+   memberships whose existing access still matches the receipt are included. The new
+   private output covers both sets of recipients and binds subsequent refreshes to all
+   their approved roles, including the pilot. Use a new filename; keep the original private.
 
    ```sh
    plane_batch provision-members "${DOMAINS[@]}" --confirm REVIEWED_MEMBER_DIGEST \

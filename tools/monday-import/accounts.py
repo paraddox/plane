@@ -171,29 +171,37 @@ def convert(args, target):
     )
 
 
-def refresh(previous, output):
-    require(not settings.DATABASE_ROUTERS, "Disable read replicas for the one-shot process (ENABLE_READ_REPLICA=0)")
+def receipt_members(previous, *, lock=False):
+    """Recheck the signed scope before renewing or expanding it in a reviewed batch."""
     try:
         receipt = signing.Signer(salt="monday-import.accounts").unsign_object(read(previous)["receipt"])
     except signing.BadSignature:
         raise ImportProblem("Invalid activation receipt for this instance") from None
+    active = Project.objects.filter(archived_at=None, workspace__deleted_at=None)
+    if "project" in receipt:
+        # The original pilot issued a signed receipt for a single project.
+        project = active.filter(pk=receipt["project"]).first()
+        require(project, "Activation project is missing or archived")
+        workspace_id = project.workspace_id
+        projects = {key: {str(project.pk): ROLE.MEMBER.value} for key in receipt["users"]}
+    else:
+        workspace_id = receipt["workspace"]
+        projects = {
+            key: scope if isinstance(scope, dict) else dict.fromkeys(scope, ROLE.MEMBER.value)
+            for key, scope in receipt["projects"].items()
+        }
+    active_ids = {str(pk) for pk in active.filter(workspace_id=workspace_id).values_list("pk", flat=True)}
+    members = pending(workspace_id, receipt["users"], projects, lock=lock)
+    members = [u for u in members if set(projects[str(u.pk)]) <= active_ids]
+    return workspace_id, projects, members, len(receipt["users"]) - len(members)
+
+
+def refresh(previous, output):
+    require(not settings.DATABASE_ROUTERS, "Disable read replicas for the one-shot process (ENABLE_READ_REPLICA=0)")
     with transaction.atomic(durable=True):
         with connection.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
-        active = Project.objects.filter(archived_at=None, workspace__deleted_at=None)
-        if "project" in receipt:
-            # The original pilot issued a signed receipt for a single project.
-            project = active.filter(pk=receipt["project"]).first()
-            require(project, "Activation project is missing or archived")
-            workspace_id = project.workspace_id
-            projects = {key: [str(project.pk)] for key in receipt["users"]}
-        else:
-            workspace_id = receipt["workspace"]
-            projects = receipt["projects"]
-        active_ids = {str(pk) for pk in active.filter(workspace_id=workspace_id).values_list("pk", flat=True)}
-        members = pending(workspace_id, receipt["users"], projects)
-        members = [u for u in members if set(projects[str(u.pk)]) <= active_ids]
-        skipped = len(receipt["users"]) - len(members)
+        workspace_id, projects, members, skipped = receipt_members(previous)
         if not members:
             return {"status": "no eligible accounts", "links": 0, "skipped": skipped}
         return {

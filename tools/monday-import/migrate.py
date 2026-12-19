@@ -97,6 +97,12 @@ def parser():
         target.add_argument("--operator", required=True, help="Project administrator email")
         if command in ("check-accounts", "activate-accounts", "check-members", "provision-members"):
             target.add_argument("--email-domain", action="append", required=True, help=domain_help)
+        if command in ("check-members", "provision-members"):
+            target.add_argument(
+                "--previous-activations",
+                type=Path,
+                help="Renew eligible users from a signed activation file when adding them to new projects",
+            )
         if command in ("apply", "activate-accounts", "provision-members", "apply-links"):
             target.add_argument("--confirm", required=True, help="Digest from the matching check")
         if command in ("activate-accounts", "provision-members"):

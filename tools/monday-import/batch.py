@@ -4,7 +4,7 @@ import uuid
 from collections import Counter
 
 from access import email_domains
-from accounts import monday_email, pending, save_links, site
+from accounts import monday_email, pending, receipt_members, save_links, site
 from destination import Destination, check_length, fingerprint, normal
 from django.conf import settings
 from django.db import connection, transaction
@@ -175,10 +175,21 @@ def members(args, targets, counts, writing):
                     f"Review project role for {key} on {board}",
                 )
     new = sum(entry["existing_user"] is None for entry in people.values())
-    origin = site() if new else None
+    renewals = {}
+    if args.previous_activations:
+        previous_workspace, prior, eligible, _ = receipt_members(args.previous_activations, lock=writing)
+        require(str(previous_workspace) == str(workspace.pk), "Activation receipt is for a different workspace")
+        allowed = {str(user.pk) for user in eligible}
+        renewals = {
+            key: prior[entry["existing_user"]]
+            for key, entry in people.items()
+            if entry["add_to"] and entry["existing_user"] in allowed
+        }
+    origin = site() if new or renewals else None
     result = {
         "projects": {board: target.identity for board, target in targets.items()},
         "new_accounts": new,
+        "renewed_users": sorted(renewals),
         "new_memberships": sum(len(entry["add_to"]) for entry in people.values()),
         "different_members": [[a, b] for a, b in sorted(counts) if audiences[a] != audiences[b]],
         "unconfirmed_emails": sorted(unconfirmed),
@@ -189,9 +200,11 @@ def members(args, targets, counts, writing):
         "access_review": {b: t.plan["access"]["review"] for b, t in targets.items() if "access" in t.plan},
         "site": origin,
         "email_domains": domains,
-        "lifetime_seconds": settings.PASSWORD_RESET_TIMEOUT if new else None,
+        "lifetime_seconds": settings.PASSWORD_RESET_TIMEOUT if origin else None,
     }
-    digest = fingerprint(["members", result, people, {k: t.digest for k, t in targets.items()}, sorted(roles.items())])
+    digest = fingerprint(
+        ["members", result, people, renewals, {k: t.digest for k, t in targets.items()}, sorted(roles.items())]
+    )
     if not writing:
         return dict(result, status="ready", confirm=digest, people=people)
     require(args.confirm == digest, "Members or target changed. Run check-members again")
@@ -204,8 +217,8 @@ def members(args, targets, counts, writing):
         set(config.get("reviewed_withheld", [])) == withheld,
         "Review withheld access and text-only assignments before granting access",
     )
-    created, scopes = {}, {}
-    for entry in people.values():
+    recipients, scopes = {}, {}
+    for key, entry in people.items():
         user = existing.get(entry["email"])
         if not user:
             user = User(email=entry["email"], username=uuid.uuid4().hex, display_name=entry["name"])
@@ -218,18 +231,20 @@ def members(args, targets, counts, writing):
                 onboarding_step=dict.fromkeys(get_default_onboarding(), True),
             )
             WorkspaceMember.objects.create(workspace=workspace, member=user, role=ROLE.MEMBER.value)
-            created[str(user.pk)] = user.email
+        if entry["existing_user"] is None or key in renewals:
+            recipients[str(user.pk)] = user.email
             scopes[str(user.pk)] = {
-                str(targets[b].project.pk): ROLE[role.upper()].value for b, role in entry["project_roles"].items()
+                **renewals.get(key, {}),
+                **{str(targets[b].project.pk): ROLE[entry["project_roles"][b].upper()].value for b in entry["add_to"]},
             }
         for board in entry["add_to"]:
             ProjectMember.objects.create(
                 project=targets[board].project, member=user, role=ROLE[entry["project_roles"][board].upper()].value
             )
-    if not created:
+    if not recipients:
         return dict(result, status="provisioned", links=0)
-    eligible = pending(workspace.pk, created, scopes, lock=True)
-    require(len(eligible) == new, "New accounts do not match approved memberships")
+    eligible = pending(workspace.pk, recipients, scopes, lock=True)
+    require(len(eligible) == new + len(renewals), "Activation recipients do not match approved memberships")
     return dict(result, status="provisioned", **save_links(args.output, origin, workspace.pk, eligible, scopes))
 
 
