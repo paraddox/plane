@@ -53,6 +53,7 @@ from rest_framework.test import APIClient
 from source import ImportProblem, dump, read
 from test_access import access_for, person
 from test_migration import CONTENTS, column, pilot
+from test_migration import setUpModule as setUpModule
 
 EXCLUDED_BOARDS = (
     ("CRM", "Contacts", "archive-only"),
@@ -708,6 +709,26 @@ class BatchImportTests(TransactionTestCase):
         client.force_authenticate(owner)
         FileAsset.objects.filter(pk=asset.pk).update(is_deleted=True)
         self.assertEqual(client.get(url).status_code, 404)
+
+    def test_project_request_stays_pending_until_role_allows_project_access(self):
+        project = self.first
+        writer = User.objects.get(email="writer@example.org")
+        membership = ProjectMember.objects.get(project=project, member=writer)
+        ProjectMember.objects.filter(pk=membership.pk).update(is_active=False)
+        requester = WorkspaceMember.objects.get(workspace=project.workspace, member=writer)
+        ProjectAccessRequest.objects.create(project=project, requester=requester)
+        client = APIClient()
+        client.force_authenticate(project.workspace.owner)
+        base = f"/api/workspaces/pilot/projects/{project.pk}"
+        payload = {"members": [{"member_id": str(writer.pk), "role": ROLE.GUEST.value}]}
+        with patch("plane.app.views.project.member.project_add_user_email.delay"):
+            result = client.post(f"{base}/members/", payload, format="json")
+        self.assertEqual(result.status_code, 201, result.content)
+        self.assertEqual(len(client.get(f"{base}/access-requests/").json()), 1)
+        result = client.patch(f"{base}/members/{membership.pk}/", {"role": ROLE.MEMBER.value}, format="json")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(client.get(f"{base}/access-requests/").json(), [])
+        self.assertFalse(ProjectAccessRequest.objects.filter(project=project, requester=requester).exists())
 
     def test_explicit_member_grants_reuse_users_and_only_create_one_activation(self):
         proof = self.invoke("check-members")

@@ -143,6 +143,8 @@ def plan_batch(folder, operator=None):
 
 
 def execute(args):
+    if args.command != "refresh-activations":
+        import_profile()
     if args.command == "inventory":
         info = inventory(request, number(args.workspace_id) if args.workspace_id else None)
         for board in info["active"]:
@@ -221,9 +223,6 @@ def main(argv=None):
     os.umask(0o077)
     args = parser().parse_args(argv)
     try:
-        if args.command != "refresh-activations":
-            require(os.environ.get("MONDAY_IMPORT_PROFILE"), "Set MONDAY_IMPORT_PROFILE to the private profile path")
-            import_profile()
         result = execute(args)
     except (ImportProblem, FileNotFoundError, FileExistsError, json.JSONDecodeError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)

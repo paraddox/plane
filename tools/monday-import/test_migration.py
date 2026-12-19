@@ -22,6 +22,20 @@ CONTENTS = b"pilot\n"
 ASSET = {"id": "900", "name": "note.txt", "file_size": len(CONTENTS), "created_at": CREATED, "file_extension": "txt"}
 
 
+def setUpModule():
+    # Never use the operator's private mapping when running synthetic tests.
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    profile = Path(folder.name) / "profile.json"
+    dump(
+        profile,
+        {"projects_workspace": "Projects", "secondary_workspace": "Product", "secondary_budget": "Product Budget"},
+    )
+    env = patch.dict(os.environ, MONDAY_IMPORT_PROFILE=str(profile))
+    env.start()
+    unittest.addModuleCleanup(env.stop)
+
+
 def column(key, kind, title, text, **fields):
     return {"id": key, "type": kind, "column": {"title": title}, "text": text, "value": None, **fields}
 
@@ -503,6 +517,8 @@ class MigrationTests(unittest.TestCase):
                 patch("migrate.request", side_effect=AssertionError),
             ):
                 self.assertEqual(migrate.main(["inventory"]), 1)
+                with self.assertRaises(ImportProblem):
+                    migrate.execute(migrate.parser().parse_args(["inventory"]))
 
     def test_comment_keeps_tables_links_and_code_without_active_content(self):
         data = capture(fetch, "42")

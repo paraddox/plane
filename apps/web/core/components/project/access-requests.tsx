@@ -10,6 +10,7 @@ import { observer } from "mobx-react";
 import { UserPlus } from "lucide-react";
 import { Button } from "@plane/propel/button";
 import { setToast, TOAST_TYPE } from "@plane/propel/toast";
+import { EUserProjectRoles } from "@plane/types";
 import { useMember } from "@/hooks/store/use-member";
 import { attachmentReferences } from "@/services/attachment-reference.service";
 import { SendProjectInvitationModal } from "./send-project-invitation-modal";
@@ -45,16 +46,20 @@ export const ProjectAccessRequests = observer(function ProjectAccessRequests({ w
         Could not load access requests.
       </p>
     );
-  if (!requests?.length) return null;
+  const pending = requests?.filter((request) => {
+    const role = getProjectMemberDetails(request.member_id, projectId)?.original_role;
+    return !role || role === EUserProjectRoles.GUEST;
+  });
+  if (!pending?.length) return null;
   return (
     <section className="mb-5 text-13">
       <h2 className="mb-2 font-medium text-primary">Project access requests</h2>
-      {requests.map((request) => (
+      {pending.map((request) => (
         <div key={request.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle py-2">
           <span className="break-all text-secondary">{request.display_name}</span>
           <div className="flex flex-wrap items-center gap-2">
             {getProjectMemberDetails(request.member_id, projectId)?.original_role ? (
-              <span className="text-tertiary">Already a project member</span>
+              <span className="text-tertiary">Limited guest access</span>
             ) : (
               <Button
                 variant="secondary"

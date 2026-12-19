@@ -12,6 +12,7 @@ from access import capture_access, prepare_access, project_access, reference_ind
 from planning import build_plan, linked_comment, load_order, mapping
 from source import ImportProblem, capture, read
 from test_migration import fetch, pilot
+from test_migration import setUpModule as setUpModule
 
 
 def person(key, kind="member", **values):

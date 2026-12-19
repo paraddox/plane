@@ -170,10 +170,9 @@ def _read_profile(path):
 
 
 def import_profile():
-    if path := os.environ.get("MONDAY_IMPORT_PROFILE"):
-        return _read_profile(path)
-    # Synthetic defaults for the offline tests. The CLI requires an explicit profile.
-    return {"projects_workspace": "Projects", "secondary_workspace": "Product", "secondary_budget": "Product Budget"}
+    path = os.environ.get("MONDAY_IMPORT_PROFILE")
+    require(path, "Set MONDAY_IMPORT_PROFILE to the private profile path")
+    return _read_profile(path)
 
 
 def project_archives():

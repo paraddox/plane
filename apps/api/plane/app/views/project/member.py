@@ -5,7 +5,7 @@
 # Third Party imports
 from rest_framework.response import Response
 from rest_framework import status
-from django.db.models import Min
+from django.db.models import Min, Q
 
 # Module imports
 from .base import BaseViewSet, BaseAPIView
@@ -22,6 +22,20 @@ from plane.db.models import Project, ProjectAccessRequest, ProjectMember, Projec
 from plane.bgtasks.project_add_user_email_task import project_add_user_email
 from plane.utils.host import base_host
 from plane.app.permissions.base import allow_permission, ROLE
+
+
+def resolve_granted_requests(project_id, member_ids):
+    # A limited guest can still be denied the work item that prompted the request.
+    granted = ProjectMember.objects.filter(
+        Q(role__in=[ROLE.ADMIN.value, ROLE.MEMBER.value])
+        | Q(role=ROLE.GUEST.value, project__guest_view_all_features=True),
+        project_id=project_id,
+        member_id__in=member_ids,
+        is_active=True,
+    )
+    ProjectAccessRequest.objects.filter(
+        project_id=project_id, requester__member_id__in=granted.values("member_id")
+    ).delete()
 
 
 class ProjectMemberViewSet(BaseViewSet):
@@ -134,7 +148,7 @@ class ProjectMemberViewSet(BaseViewSet):
         project_members = ProjectMember.objects.bulk_create(bulk_project_members, batch_size=10, ignore_conflicts=True)
 
         _ = ProjectUserProperty.objects.bulk_create(bulk_issue_props, batch_size=10, ignore_conflicts=True)
-        ProjectAccessRequest.objects.filter(project=project, requester__member_id__in=member_roles.keys()).delete()
+        resolve_granted_requests(project_id, member_roles.keys())
 
         project_members = ProjectMember.objects.filter(
             project_id=project_id,
@@ -262,6 +276,8 @@ class ProjectMemberViewSet(BaseViewSet):
 
         if serializer.is_valid():
             serializer.save()
+            if "role" in serializer.validated_data:
+                resolve_granted_requests(project_id, [project_member.member_id])
             return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
