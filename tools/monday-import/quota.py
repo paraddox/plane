@@ -112,6 +112,9 @@ def estimate(folder, references, remaining, fetch=None):
     return {
         "status": status,
         "remaining_calls": remaining,
+        "balance_note": "Monday's usage counter may lag recent requests. A reported balance is not a reservation."
+        if fetch
+        else None,
         "minimum_requests": minimum,
         "cold_requests": minimum - calls["download_urls"] + cold_urls,
         "reusable_files": reusable,

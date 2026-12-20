@@ -99,6 +99,10 @@ class QuotaTests(unittest.TestCase):
             api.assert_called_once_with(queries.QUOTA)
             self.assertEqual(result["remaining_calls"], 1)
             self.assertTrue(result["blockers"])
+            current["platform_api"]["daily_limit"]["consumption"] = 0
+            reported = self.estimate("--check-account")
+            self.assertIn("may lag", reported["balance_note"])
+            self.assertEqual(reported["status"], "estimate_fits")
             current["platform_api"]["daily_limit"]["consumption"] = None
             unavailable = self.estimate("--check-account")
             self.assertEqual(unavailable["status"], "unknown")

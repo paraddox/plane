@@ -402,7 +402,8 @@ known **remaining** daily balance, add `--remaining-calls NUMBER`. Alternatively
 `--check-account` for one read of [Monday's daily usage](https://developer.monday.com/api-reference/reference/platform-api)
 where available. A missing balance is unknown, not zero or a fresh daily allowance.
 An insufficient balance or an unavailable `--check-account` balance exits nonzero.
-An estimate that fits is not a reservation:
+The daily counter can lag even after successful reads. Do not start a production
+switch based on `estimate_fits`. An estimate that fits is not a reservation:
 additional pages, edits, retries, other integrations and complexity charges can consume
 more. Inventory and archive calls are separate. [Daily limits](https://developer.monday.com/api-reference/docs/rate-limits)
 reset at 00:00 UTC. Stage boards in separate windows if needed.
