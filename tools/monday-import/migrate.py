@@ -12,6 +12,7 @@ import queries
 from access import board_snapshots, capture_access, prepare_access
 from archives import archive_boards
 from planning import external_pairs, load_order, load_plan, mapping
+from quota import estimate
 from source import (
     ImportProblem,
     archive_kind,
@@ -44,6 +45,16 @@ def parser():
     commands = cli.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("inventory", help="List visible active and archived boards, read-only")
     listing.add_argument("--workspace-id", help="Limit to one Monday workspace")
+    quota = commands.add_parser("quota", help="Estimate the Monday requests for a batch refresh before cutover")
+    quota.add_argument("folder", type=Path, help="Previous batch with access.json and checked snapshots")
+    quota.add_argument(
+        "--reference-snapshot", action="append", type=Path, default=[], help="Also budget for refreshing this board"
+    )
+    budget = quota.add_mutually_exclusive_group()
+    budget.add_argument("--remaining-calls", type=int, help="Known available Monday daily balance")
+    budget.add_argument(
+        "--check-account", action="store_true", help="Read the daily balance from Monday when available"
+    )
     scopes = {"crm": "the CRM workspace", "budgets": "the financial boards", "time-off": "the time off board"}
     for kind, scope in scopes.items():
         archive = commands.add_parser(f"archive-{kind}", help=f"Archive {scope} to a private ZIP here, outside Plane")
@@ -51,6 +62,7 @@ def parser():
         archive.set_defaults(archive_kind=kind)
     capture = commands.add_parser("snapshot", help="Read one Monday board and its files into a private directory")
     capture.add_argument("--board", required=True, help="Monday board ID")
+    capture.add_argument("--reuse-files-from", type=Path, help="Reuse checked bytes from an earlier board snapshot")
     capture.add_argument(
         "--recover-asset", action="append", default=[], metavar="ID", help="Also capture this referenced Monday file"
     )
@@ -151,6 +163,10 @@ def plan_batch(folder, operator=None):
 def execute(args):
     if args.command != "refresh-activations":
         import_profile()
+    if args.command == "quota":
+        return estimate(
+            args.folder, args.reference_snapshot, args.remaining_calls, request if args.check_account else None
+        )
     if args.command == "inventory":
         info = inventory(request, number(args.workspace_id) if args.workspace_id else None)
         for board in info["active"]:
@@ -176,6 +192,7 @@ def execute(args):
             recover_assets=args.recover_asset,
             optional_assets=args.recover_or_placeholder,
             board=board,
+            reuse_files_from=args.reuse_files_from,
         )
         config = mapping(data)
         dump(args.folder / "mapping.json", config)

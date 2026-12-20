@@ -9,6 +9,7 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import migrate
 import queries
@@ -612,6 +613,112 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ImportProblem, "Damaged asset"):
             load_plan(self.folder)
 
+    def test_refresh_reuses_only_verified_bytes_and_captures_fresh_history(self):
+        baseline = self.folder / "before"
+        pilot(baseline)
+        calls = []
+
+        def changed(query, **args):
+            calls.append(query)
+            result = fetch(query, **args)
+            if query == queries.ITEMS:
+                result["items"][1]["updates_page"]["updates"].append(post("404"))
+            return result
+
+        fresh = self.folder / "fresh"
+        args = migrate.parser().parse_args(
+            ["snapshot", "--board", "42", "--reuse-files-from", str(baseline), str(fresh)]
+        )
+        with patch("migrate.request", changed):
+            migrate.execute(args)
+        self.assertNotIn(queries.DOWNLOAD, calls)
+        self.assertEqual(load_plan(fresh)["report"]["counts"]["comments"], 4)
+        self.assertEqual(load_plan(baseline)["report"]["counts"]["comments"], 3)
+        self.assertFalse((fresh / "files/900").samefile(baseline / "files/900"))
+
+    def test_refresh_rejects_wrong_account_and_does_not_copy_corrupt_or_changed_assets(self):
+        baseline = self.folder / "before"
+        pilot(baseline)
+        path = baseline / "snapshot.json"
+        data = source.read(path)
+        for field in ("account", "board"):
+            path.write_text(json.dumps({**data, field: {"id": "999"}}))
+            with self.assertRaisesRegex(ImportProblem, "another account or board"):
+                snapshot(self.folder / field, "42", fetch, transfer, reuse_files_from=baseline)
+        for reason in ("metadata", "checksum", "missing"):
+            path.write_text(json.dumps(data))
+            if reason == "metadata":
+                previous = source.read(path)
+                previous["files"]["900"]["created_at"] = MODIFIED
+                path.write_text(json.dumps(previous))
+            elif reason == "checksum":
+                (baseline / "files/900").write_bytes(b"x" * len(CONTENTS))
+            else:
+                (baseline / "files/900").unlink()
+            downloads = []
+
+            def again(url, dest, size):
+                downloads.append(dest.name)
+                transfer(url, dest, size)
+
+            folder = self.folder / reason
+            snapshot(folder, "42", fetch, again, reuse_files_from=baseline)
+            self.assertEqual(downloads, ["900"])
+            self.assertEqual((folder / "files/900").read_bytes(), CONTENTS)
+
+    def test_daily_exhaustion_stops_without_a_cursor_sleep(self):
+        error = {"errors": [{"extensions": {"code": "DAILY_LIMIT_EXCEEDED", "retry_in_seconds": 39553}}]}
+        with (
+            patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}),
+            patch("source.build_opener") as opener,
+            patch("source.time.sleep") as pause,
+        ):
+            opener.return_value.open.return_value = io.BytesIO(json.dumps(error).encode())
+            with self.assertRaisesRegex(ImportProblem, "00:00 UTC"):
+                source.request(queries.ACCOUNT)
+            pause.assert_not_called()
+            opener.return_value.open.assert_called_once()
+
+    def test_respect_exhausted_minute_budgets_before_next_call(self):
+        response = io.BytesIO(b'{"data":{"ok":true}}')
+        response.headers = {"RateLimit": '"minuteRate";r=0;t=7, "concurrency";r=1;t=50, "complexityMinute";r=0;t=15'}
+        with (
+            patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}),
+            patch("source.build_opener") as opener,
+            patch("source.time.monotonic", side_effect=[100, 103]),
+            patch("source.time.sleep") as pause,
+        ):
+            opener.return_value.open.side_effect = [response, io.BytesIO(b'{"data":{"ok":true}}')]
+            source.request(queries.ACCOUNT)
+            pause.assert_not_called()
+            source.request(queries.BOARD)
+            pause.assert_called_once_with(12)
+
+    def test_long_429_cannot_sleep_through_cursor_expiry(self):
+        limited = HTTPError("https://api.monday.com/v2", 429, "", {"Retry-After": "39553"}, io.BytesIO())
+        with (
+            patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}),
+            patch("source.build_opener") as opener,
+            patch("source.time.sleep") as pause,
+        ):
+            opener.return_value.open.side_effect = [limited]
+            with self.assertRaisesRegex(ImportProblem, "39553s"):
+                source.request(queries.ACCOUNT)
+            pause.assert_not_called()
+            opener.return_value.open.assert_called_once()
+
+    def test_short_429_retries_after_the_server_delay_only(self):
+        for headers, body in (({"Retry-After": "7"}, b""), ({}, b'{"errors":[{"extensions":{"retry_in_seconds":7}}]}')):
+            limited = HTTPError("https://api.monday.com/v2", 429, "", headers, io.BytesIO(body))
+            with (
+                patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}),
+                patch("source.build_opener") as opener,
+                patch("source.time.sleep") as pause,
+            ):
+                opener.return_value.open.side_effect = [limited, io.BytesIO(b'{"data":{"ok":true}}')]
+                self.assertEqual(source.request(queries.ACCOUNT), {"ok": True})
+                pause.assert_called_once_with(7)
+
     def test_nested_links_and_image_only_post_are_not_lost(self):
         data = capture(fetch, "42")
         first, second = data["items"][0]["updates"]
@@ -798,10 +905,16 @@ class MigrationTests(unittest.TestCase):
 
     def test_partial_graphql_data_never_imported(self):
         response = io.BytesIO(b'{"errors":[{"message":"denied"}],"data":{"items":[]}}')
-        with patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}), patch("source.build_opener") as opener:
+        response.headers = {"RateLimit": '"minuteRate";r=0;t=7'}
+        with (
+            patch.dict("os.environ", {"MONDAY_API_TOKEN": "test"}),
+            patch("source.build_opener") as opener,
+            patch("source.time.sleep") as pause,
+        ):
             opener.return_value.open.return_value = response
             with self.assertRaisesRegex(ImportProblem, "denied"):
                 source.request(queries.ACCOUNT)
+            pause.assert_not_called()
             req = opener.return_value.open.call_args.args[0]
             self.assertEqual(req.get_header("Api-version"), queries.API_VERSION)
 

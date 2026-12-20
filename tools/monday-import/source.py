@@ -63,15 +63,52 @@ class DownloadRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def wait_for_limit(delay):
-    if not delay or not str(delay).isdecimal() or not int(delay):
+# The importer makes requests sequentially. Defer a server-directed pause until
+# the next call so time spent downloading files also counts towards the reset.
+_resume_at = None
+
+
+def remaining_delay(header):
+    delays = []
+    for policy in header.split(","):
+        parts = policy.split(";")
+        if parts[0].strip('" ') not in {"minuteRate", "concurrency", "complexityMinute"}:
+            continue
+        params = dict(part.strip().split("=", 1) for part in parts[1:] if "=" in part)
+        if params.get("r") == "0" and params.get("t", "").isdecimal():
+            delays.append(int(params["t"]))
+    return max(delays, default=0)
+
+
+def wait_for_limit(result, headers, *, throttled=False):
+    delays = [headers.get("Retry-After"), result.get("retry_in_seconds")]
+    for error in result.get("errors") or []:
+        ext = error.get("extensions") or {}
+        if ext.get("code") == "DAILY_LIMIT_EXCEEDED":
+            raise ImportProblem(
+                "Monday daily limit exhausted. Resume after 00:00 UTC; keep completed snapshots "
+                "and pending downloads. Restart any unfinished metadata capture with fresh cursors."
+            )
+        delays.append(ext.get("retry_in_seconds"))
+    delay = max((int(d) for d in delays if str(d).isdecimal()), default=0)
+    if not (throttled or delay):
         return False
+    delay = max(delay, remaining_delay(headers.get("RateLimit", "")))
+    if not delay:
+        return False
+    # https://developer.monday.com/api-reference/docs/querying-board-items
+    require(
+        delay < 60 * 60,
+        f"Monday requested a {delay}s pause, at least the 60-minute board cursor lifetime. "
+        "Keep completed snapshots. Resume unfinished captures after that delay.",
+    )
     print(f"Monday requested a {delay}s rate-limit pause", file=sys.stderr)
-    time.sleep(int(delay))
+    time.sleep(delay)
     return True
 
 
 def request(query, **variables):
+    global _resume_at
     token = os.environ.get("MONDAY_API_TOKEN")
     require(token, "Set MONDAY_API_TOKEN in the environment first")
     req = Request(
@@ -79,25 +116,38 @@ def request(query, **variables):
         data=json.dumps({"query": query, "variables": variables}).encode(),
         headers={"Authorization": token, "API-Version": queries.API_VERSION, "Content-Type": "application/json"},
     )
+    if _resume_at is not None:
+        delay = _resume_at - time.monotonic()
+        _resume_at = None
+        if delay > 0:
+            print(f"Waiting {delay:.1f}s for Monday's rate limit to reset", file=sys.stderr)
+            time.sleep(delay)
     while True:
         try:
             with build_opener(NoRedirect).open(req) as response:
                 result = json.load(response)
+                headers = getattr(response, "headers", {})
         except HTTPError as exc:
-            exc.close()
-            if exc.code == 429 and wait_for_limit(exc.headers.get("Retry-After")):
-                continue
+            with exc:
+                if exc.code == 429:
+                    try:
+                        body = json.load(exc)
+                    except ValueError:
+                        body = None
+                    if wait_for_limit(body if isinstance(body, dict) else {}, exc.headers or {}, throttled=True):
+                        continue
             raise ImportProblem(f"Monday API returned HTTP {exc.code}") from None
         except (URLError, ValueError, OSError):
             raise ImportProblem("Monday API connection or response failed") from None
         # GraphQL can return a partial result with HTTP 200. Never use partial data.
         if result.get("errors"):
-            err = result["errors"][0]
-            ext = err.get("extensions") or {}
-            if wait_for_limit(ext.get("retry_in_seconds") or result.get("retry_in_seconds")):
+            if wait_for_limit(result, headers):
                 continue
+            err = result["errors"][0]
             raise ImportProblem(f"Monday: {err.get('message', 'GraphQL error')}")
         require(result.get("data"), "Empty GraphQL response")
+        if delay := remaining_delay(headers.get("RateLimit", "")):
+            _resume_at = time.monotonic() + delay
         return result["data"]
 
 
@@ -432,7 +482,24 @@ def download(url, destination, size):
         raise ImportProblem(f"Download failed for asset {destination.name}") from None
 
 
-def snapshot(folder, board_id, fetch=request, transfer=download, *, recover_assets=(), optional_assets=(), board=None):
+def cached_file(directory, key, asset):
+    path = directory / "files" / number(key)
+    if path.is_file() and not path.is_symlink() and path.stat().st_size == asset["file_size"]:
+        return path
+    return None
+
+
+def snapshot(
+    folder,
+    board_id,
+    fetch=request,
+    transfer=download,
+    *,
+    recover_assets=(),
+    optional_assets=(),
+    board=None,
+    reuse_files_from=None,
+):
     """Finalize the manifest only after every asset has been downloaded."""
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not (folder / "snapshot.json").exists(), "Snapshot already exists; choose a fresh directory")
@@ -456,32 +523,53 @@ def snapshot(folder, board_id, fetch=request, transfer=download, *, recover_asse
     directory.mkdir(mode=0o700, exist_ok=True)
     require(not directory.is_symlink(), "Invalid asset directory")
     files = data["files"]
+    previous = {}
+    if reuse_files_from is not None:
+        prior = read(reuse_files_from / "snapshot.json")
+        require(
+            prior["board"]["id"] == board_id and prior["account"]["id"] == data["account"]["id"],
+            "File cache belongs to another account or board",
+        )
+        previous = prior["files"]
     checksums = {}
+
+    def publish(key, path, sha):
+        checksums[key] = sha
+        # Publish the checksum first so an interruption never leaves an unchecked completed file.
+        saved = path.with_suffix(".sha256")
+        dump(saved, sha)
+        saved.replace(directory / saved.name)
+        path.rename(directory / key)
+
     with tempfile.TemporaryDirectory(dir=folder) as temp:
-        for group in batches(list(files)):
-            # Discard signed URLs; save only stable identifiers and checked bytes.
-            missing = []
-            for key in group:
-                path = directory / number(key)
-                if not path.exists():
-                    missing.append(key)
-                    continue
+        missing = []
+        for key, asset in files.items():
+            path = directory / number(key)
+            if path.exists():
                 saved = path.with_suffix(".sha256")
-                require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
+                require(path.stat().st_size == asset["file_size"], f"Wrong size for asset {key}")
                 checksums[key] = checksum(path)
                 require(saved.is_file() and read(saved) == checksums[key], f"Damaged asset {key} on resume")
-            if missing:
-                urls = by_id(fetch(queries.DOWNLOAD, ids=missing)["assets"], missing)
-                for key in missing:
-                    path = Path(temp) / key
-                    transfer(urls[key]["public_url"], path, files[key]["file_size"])
-                    require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
-                    checksums[key] = checksum(path)
-                    # Publish the checksum first so an interruption never leaves an unchecked completed file.
-                    saved = path.with_suffix(".sha256")
-                    dump(saved, checksums[key])
-                    saved.replace(directory / saved.name)
-                    path.rename(directory / key)
+                continue
+            old = previous.get(key)
+            if old and old == {**asset, "sha256": old["sha256"]}:
+                cached = cached_file(reuse_files_from, key, old)
+                if cached:
+                    copy = Path(temp) / key
+                    shutil.copyfile(cached, copy)
+                    if checksum(copy) == old["sha256"]:
+                        publish(key, copy, old["sha256"])
+                        continue
+                    copy.unlink()
+            missing.append(key)
+        # Only request fresh signed URLs for the remaining IDs, in full batches.
+        for group in batches(missing):
+            urls = by_id(fetch(queries.DOWNLOAD, ids=group)["assets"], group)
+            for key in group:
+                path = Path(temp) / key
+                transfer(urls[key]["public_url"], path, files[key]["file_size"])
+                require(path.stat().st_size == files[key]["file_size"], f"Wrong size for asset {key}")
+                publish(key, path, checksum(path))
         # A long transfer or a resumed snapshot can outlive the metadata it started with.
         if board_record(fetch, queries.BOARD, board_id) != data["board"]:
             refreshed = capture(fetch, board_id, recover_assets=recover_assets, optional_assets=optional_assets)

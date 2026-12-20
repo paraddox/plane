@@ -9,6 +9,14 @@ query Account {
 }
 """
 
+QUOTA = """
+query DailyQuota {
+  version { value }
+  account { id }
+  platform_api { daily_limit { total consumption } }
+}
+"""
+
 INVENTORY = """
 query Inventory($state: State!, $page: Int!, $workspaces: [ID]) {
   boards(state: $state, page: $page, workspace_ids: $workspaces,
