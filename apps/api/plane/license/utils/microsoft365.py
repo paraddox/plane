@@ -6,6 +6,7 @@
 
 import base64
 import json
+import os
 from datetime import datetime, time, timezone
 from functools import lru_cache
 from urllib.parse import quote
@@ -31,6 +32,8 @@ class MailError(Exception):
 
 
 def create_certificate(expires_on):
+    if not os.getenv("SECRET_KEY"):
+        raise MailError("Set a stable SECRET_KEY on the API and workers before generating a certificate.")
     now = datetime.now(timezone.utc)
     if expires_on <= now.date():
         raise MailError("Choose a future expiration date.")

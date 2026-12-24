@@ -25,9 +25,14 @@ from plane.bgtasks.analytic_plot_export import send_export_email
 from plane.bgtasks.email_notification_task import send_email_notification, stack_email_notification
 from plane.bgtasks.forgot_password_task import forgot_password
 from plane.bgtasks.magic_link_code_task import magic_link
+from plane.bgtasks.notification_task import notifications
 from plane.bgtasks.workspace_invitation_task import workspace_invitation
 from plane.db.models import (
     Issue,
+    IssueActivity,
+    IssueSubscriber,
+    Notification,
+    State,
     WorkspaceMemberInvite,
     EmailNotificationLog,
     Profile,
@@ -58,7 +63,15 @@ def admin(create_user, session_client, settings, monkeypatch):
         instance_id=str(uuid4()), current_version="test", last_checked_at=timezone.now(), is_setup_done=True
     )
     InstanceAdmin.objects.create(user=create_user, instance=instance)
-    for name in ("EMAIL_HOST", "EMAIL_FROM", "EMAIL_HOST_PASSWORD", "EMAIL_PORT", "ENABLE_SMTP"):
+    for name in (
+        "EMAIL_HOST",
+        "EMAIL_FROM",
+        "EMAIL_HOST_PASSWORD",
+        "EMAIL_PORT",
+        "ENABLE_SMTP",
+        "EMAIL_USE_TLS",
+        "EMAIL_USE_SSL",
+    ):
         InstanceConfiguration.objects.update_or_create(key=name, defaults={"category": "SMTP", "value": ""})
     return session_client
 
@@ -157,6 +170,17 @@ def test_settings_are_private_and_restricted_to_admins(admin, sender, provider):
         email_connection()
 
 
+def test_certificate_requires_a_persistent_instance_key(admin, monkeypatch):
+    monkeypatch.delenv("SECRET_KEY")
+    response = admin.post(
+        GRAPH,
+        {"action": "generate", "expires_on": (timezone.now().date() + timedelta(days=1)).isoformat()},
+        format="json",
+    )
+    assert response.status_code == 400 and "SECRET_KEY" in response.json()["error"]
+    assert not microsoft365.load_config(microsoft365.PENDING)
+
+
 def test_templates_and_csv_survive_graph_mime(admin, sender, provider):
     enable(admin, sender)
     tokens, messages = provider
@@ -186,14 +210,14 @@ def test_failed_auth_cannot_enable_and_smtp_still_works(admin, sender, provider,
         "EMAIL_HOST": "smtp.example.org",
         "EMAIL_PORT": "587",
         "ENABLE_SMTP": "1",
-        "EMAIL_FROM": "smtp@example.org",
+        "EMAIL_FROM": "Plane <smtp@example.org>",
     }
     assert admin.patch(CONFIG, config, format="json").status_code == 200
     assert (
         admin.post(BASE + "email-credentials-check/", {"receiver_email": "test@example.org"}, format="json").status_code
         == 200
     )
-    assert mail.outbox[0].from_email == "smtp@example.org"
+    assert mail.outbox[0].from_email == config["EMAIL_FROM"]
     assert provider[1] == []
 
 
@@ -266,18 +290,77 @@ def test_activation_rechecks_address_site_grants_and_signature(admin, sender, pr
     assert not provider[1]
 
 
-def test_notifications_have_disjoint_receipts_per_issue(admin, create_user):
-    rows = [
-        EmailNotificationLog.objects.create(
+def test_notifications_have_disjoint_receipts_per_issue(admin, create_user, sender, provider):
+    def queue():
+        return EmailNotificationLog.objects.create(
             receiver=create_user, triggered_by=create_user, entity_identifier=uuid4(), entity_name="issue", data={}
         )
-        for _ in range(2)
-    ]
+
+    queue()
     with patch("plane.bgtasks.email_notification_task.send_email_notification.delay") as enqueue:
+        stack_email_notification()
+        enqueue.assert_not_called()
+        enable(admin, sender)
+        stack_email_notification()
+        enqueue.assert_not_called()
+        rows = [queue(), queue()]
         stack_email_notification()
     assert {call.kwargs["issue_id"]: call.kwargs["email_notification_ids"] for call in enqueue.call_args_list} == {
         row.entity_identifier: [row.pk] for row in rows
     }
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_description_mention_is_mailed_to_the_mentioned_member(admin, sender, provider, roster, create_user, recorded):
+    enable(admin, sender)
+    user, member, _ = roster
+    project = member.project
+    state = State.objects.create(project=project, name="Open", color="#000000")
+    issue = Issue.objects.create(project=project, state=state, name="Mention")
+    html = f'<mention-component entity_name="user_mention" entity_identifier="{user.pk}"></mention-component>'
+    if recorded:
+        IssueActivity.objects.create(
+            project=project, issue=issue, actor=create_user, field="description", new_value=html
+        )
+    notifications(
+        type="issue.activity.updated",
+        issue_id=str(issue.pk),
+        project_id=str(project.pk),
+        actor_id=str(create_user.pk),
+        subscriber=True,
+        issue_activities_created=json.dumps(
+            [{"field": "description", "new_value": html, "created_at": timezone.now().isoformat()}]
+        ),
+        requested_data=json.dumps({"description_html": html}),
+        current_instance="{}",
+    )
+    assert Notification.objects.get(entity_identifier=issue.pk).receiver_id == user.pk
+    assert EmailNotificationLog.objects.get(entity_identifier=issue.pk).receiver_id == user.pk
+
+
+@pytest.mark.parametrize("field", ["comment", "state"])
+def test_general_property_mail_does_not_override_opt_out(admin, sender, provider, roster, create_user, field):
+    enable(admin, sender)
+    user, member, _ = roster
+    project = member.project
+    state = State.objects.create(project=project, name="Open", color="#000000")
+    issue = Issue.objects.create(project=project, state=state, name="Preferences")
+    IssueSubscriber.objects.create(project=project, issue=issue, subscriber=user)
+    assert user.notification_preferences.update(comment=False, state_change=False, property_change=True) == 1
+    notifications(
+        type="issue.activity.updated",
+        issue_id=str(issue.pk),
+        project_id=str(project.pk),
+        actor_id=str(create_user.pk),
+        subscriber=False,
+        issue_activities_created=json.dumps(
+            [{"issue_detail": {"id": str(issue.pk)}, "field": field, "new_identifier": str(state.pk), "comment": ""}]
+        ),
+        requested_data="{}",
+        current_instance="{}",
+    )
+    assert Notification.objects.get(entity_identifier=issue.pk).receiver_id == user.pk
+    assert not EmailNotificationLog.objects.filter(entity_identifier=issue.pk).exists()
 
 
 def test_certificate_rotation_preserves_active_mail_until_explicit_switch(admin, sender, provider):
@@ -338,8 +421,59 @@ def test_switching_providers_never_falls_back_to_old_credentials(admin, sender, 
     assert provider[1] == []
 
 
+def test_smtp_cannot_implicitly_enable_or_replace_graph_with_invalid_settings(admin, sender, provider):
+    smtp = {"EMAIL_HOST": "smtp.example.org", "EMAIL_PORT": "587", "EMAIL_FROM": "mail@example.org"}
+    assert admin.patch(CONFIG, smtp, format="json").status_code == 400
+    assert not is_email_configured()
+    enable(admin, sender)
+    smtp["ENABLE_SMTP"] = "1"
+    assert admin.patch(CONFIG, {**smtp, "EMAIL_FROM": "invalid"}, format="json").status_code == 400
+    assert isinstance(email_connection()[0], microsoft365.GraphEmailBackend)
+    invalid = {**smtp, "EMAIL_USE_TLS": "1", "EMAIL_USE_SSL": "1"}
+    assert admin.patch(CONFIG, invalid, format="json").status_code == 400
+    assert isinstance(email_connection()[0], microsoft365.GraphEmailBackend)
+    assert admin.patch(CONFIG, {**smtp, "EMAIL_USE_TLS": True}, format="json").status_code == 400
+    assert isinstance(email_connection()[0], microsoft365.GraphEmailBackend)
+    InstanceConfiguration.objects.filter(key="EMAIL_HOST_PASSWORD").update(is_encrypted=True)
+    with patch("plane.license.api.views.configuration.encrypt_data", return_value=""):
+        assert admin.patch(CONFIG, {**smtp, "EMAIL_HOST_PASSWORD": "test"}, format="json").status_code == 400
+    assert isinstance(email_connection()[0], microsoft365.GraphEmailBackend)
+    InstanceConfiguration.objects.filter(key="EMAIL_PORT").delete()
+    assert admin.patch(CONFIG, smtp, format="json").status_code == 400
+    assert isinstance(email_connection()[0], microsoft365.GraphEmailBackend)
+
+
+def test_environment_delivery_cannot_be_disabled_or_overwritten_from_admin(
+    admin, sender, provider, settings, monkeypatch
+):
+    enable(admin, sender)
+    settings.SKIP_ENV_VAR = False
+    monkeypatch.setenv("EMAIL_HOST", "smtp.example.org")
+    assert is_email_configured()
+    smtp = {
+        "EMAIL_HOST": "smtp2.example.org",
+        "EMAIL_PORT": "587",
+        "EMAIL_FROM": "mail@example.org",
+        "ENABLE_SMTP": "1",
+    }
+    assert admin.patch(CONFIG, smtp, format="json").status_code == 400
+    assert admin.delete(CONFIG + "disable-email-feature/").status_code == 400
+    assert microsoft365.load_config()["fingerprint"] == sender["fingerprint"]
+
+
+def test_admin_disable_blocks_environment_host_fallback_when_setting_is_missing(admin, monkeypatch):
+    InstanceConfiguration.objects.filter(key="EMAIL_HOST").delete()
+    monkeypatch.setenv("EMAIL_HOST", "smtp.example.org")
+    assert is_email_configured()
+    assert admin.delete(CONFIG + "disable-email-feature/").status_code == 200
+    assert not is_email_configured()
+    with pytest.raises(microsoft365.MailError, match="disabled"):
+        email_connection()
+
+
+@pytest.mark.parametrize("cached_origin", [b"https://plane.example.org", None])
 def test_workspace_invitation_and_issue_update_send_through_graph(
-    admin, sender, provider, create_user, roster, workspace, settings
+    admin, sender, provider, create_user, roster, workspace, settings, cached_origin
 ):
     enable(admin, sender)
     user, member, _ = roster
@@ -367,11 +501,35 @@ def test_workspace_invitation_and_issue_update_send_through_graph(
         patch("plane.bgtasks.email_notification_task.redis_instance") as redis,
         patch("plane.bgtasks.email_notification_task.acquire_lock", return_value=True),
     ):
-        redis.return_value.get.return_value = settings.APP_BASE_URL.encode()
+        redis.return_value.get.return_value = cached_origin
+        send_email_notification(issue.id, data, user.pk, [log.pk])
+        # A redelivery after the first worker released its lock must not send a second digest.
         send_email_notification(issue.id, data, user.pk, [log.pk])
     log.refresh_from_db()
     assert log.sent_at and len(provider[1]) == 2
     assert provider[1][1]["To"] == user.email and "Test mail" in provider[1][1]["Subject"]
+    assert f"{settings.APP_BASE_URL}/{workspace.slug}/projects/" in provider[1][1].get_body(("html",)).get_content()
+
+
+@pytest.mark.parametrize("removed", ["project", "workspace", "user"])
+def test_queued_digest_rechecks_access_before_sending(admin, sender, provider, create_user, roster, settings, removed):
+    enable(admin, sender)
+    user, member, _ = roster
+    issue = Issue.objects.create(project=member.project, name="No longer shared")
+    log = EmailNotificationLog.objects.create(
+        receiver=user, triggered_by=create_user, entity_identifier=issue.id, entity_name="issue", data={}
+    )
+    if removed == "project":
+        ProjectMember.objects.filter(pk=member.pk).delete()
+    elif removed == "workspace":
+        WorkspaceMember.objects.filter(member=user).update(is_active=False)
+    else:
+        User.objects.filter(pk=user.pk).update(is_active=False)
+    with patch("plane.bgtasks.email_notification_task.redis_instance") as redis:
+        redis.return_value.get.return_value = settings.APP_BASE_URL.encode()
+        send_email_notification(issue.id, {}, user.pk, [log.pk])
+    log.refresh_from_db()
+    assert log.sent_at is None and not provider[1]
 
 
 def test_environment_smtp_and_graph_login_share_delivery_check(admin, sender, provider, monkeypatch, settings):

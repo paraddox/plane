@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 # Python imports
+from email.utils import parseaddr
 from smtplib import (
     SMTPAuthenticationError,
     SMTPConnectError,
@@ -29,9 +30,13 @@ from plane.license.api.permissions import InstanceAdminPermission
 from plane.license.models import Instance, InstanceConfiguration
 from plane.license.api.serializers import InstanceConfigurationSerializer
 from plane.license.utils.encryption import encrypt_data
+from plane.license.utils.instance_value import get_configuration_value
 from plane.utils.cache import cache_response, invalidate_cache
+from plane.utils.instance_config_variables.core import smtp_config_variables
 from plane.license.utils.mail import email_connection, is_email_configured
 from plane.license.utils.microsoft365 import ACTIVE, PRIVATE_KEYS, MailError
+
+SMTP_KEYS = {item["key"] for item in smtp_config_variables}
 
 
 def skip_disabled_backlog():
@@ -41,9 +46,36 @@ def skip_disabled_backlog():
 
 
 def clear_smtp():
+    # An absent host row falls back to the environment, even in admin-managed mode.
+    InstanceConfiguration.all_objects.update_or_create(
+        key="EMAIL_HOST", defaults={"category": "SMTP", "value": "", "deleted_at": None}
+    )
     InstanceConfiguration.objects.filter(
-        key__in=("EMAIL_HOST", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD", "ENABLE_SMTP", "EMAIL_PORT", "EMAIL_FROM")
+        key__in=("EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD", "ENABLE_SMTP", "EMAIL_PORT", "EMAIL_FROM")
     ).update(value=Case(When(key="ENABLE_SMTP", then=Value("0")), default=Value("")))
+
+
+def validate_smtp(data):
+    if not settings.SKIP_ENV_VAR:
+        raise serializers.ValidationError({"error": "Email is managed by environment variables."})
+    if data.get("ENABLE_SMTP") != "1":
+        raise serializers.ValidationError({"error": "Explicitly enable SMTP to save its settings."})
+    for field in ("EMAIL_HOST", "EMAIL_FROM"):
+        value = data.get(field)
+        if not isinstance(value, str) or not value.strip() or "\r" in value or "\n" in value:
+            raise serializers.ValidationError({"error": "A valid SMTP host and sender are required."})
+    # SMTP also accepts a display name, e.g. Plane <sender@example.org>.
+    serializers.EmailField().run_validation(parseaddr(data["EMAIL_FROM"])[1])
+    port = serializers.IntegerField(min_value=1, max_value=65535).run_validation(data.get("EMAIL_PORT"))
+    for field in ("EMAIL_USE_TLS", "EMAIL_USE_SSL"):
+        if field in data:
+            serializers.ChoiceField(choices=["0", "1"]).run_validation(data[field])
+    tls, ssl = get_configuration_value(
+        [{"key": "EMAIL_USE_TLS", "default": "1"}, {"key": "EMAIL_USE_SSL", "default": "0"}]
+    )
+    if str(data.get("EMAIL_USE_TLS", tls)).strip() == "1" and str(data.get("EMAIL_USE_SSL", ssl)).strip() == "1":
+        raise serializers.ValidationError({"error": "Choose either TLS or SSL, not both."})
+    return port
 
 
 def send_test_email(connection, sender, receiver):
@@ -73,23 +105,27 @@ class InstanceConfigurationEndpoint(BaseAPIView):
     def patch(self, request):
         if any(key in request.data for key in PRIVATE_KEYS):
             return Response({"error": "Use the Microsoft 365 email settings."}, status=status.HTTP_400_BAD_REQUEST)
-        if request.data.get("ENABLE_SMTP") == "1" and settings.SKIP_ENV_VAR:
+        data = request.data.copy()
+        smtp_fields = SMTP_KEYS.intersection(data)
+        configurations = InstanceConfiguration.objects.filter(key__in=data.keys())
+        if smtp_fields:
             Instance.objects.select_for_update().first()
-            for field in ("EMAIL_HOST", "EMAIL_FROM"):
-                value = request.data.get(field)
-                if not isinstance(value, str) or not value.strip():
-                    return Response({"error": "SMTP host and sender are required."}, status=status.HTTP_400_BAD_REQUEST)
-            serializers.IntegerField(min_value=1, max_value=65535).run_validation(request.data.get("EMAIL_PORT"))
+            data["EMAIL_PORT"] = validate_smtp(data)
+            if not smtp_fields.issubset({row.key for row in configurations}):
+                raise serializers.ValidationError(
+                    {"error": "SMTP configuration is incomplete. Run configure_instance."}
+                )
             skip_disabled_backlog()
             InstanceConfiguration.objects.filter(key=ACTIVE).update(value="")
-        configurations = InstanceConfiguration.objects.filter(key__in=request.data.keys())
 
         bulk_configurations = []
         for configuration in configurations:
-            raw_value = request.data.get(configuration.key, configuration.value)
+            raw_value = data[configuration.key]
             value = "" if raw_value is None else str(raw_value).strip()
             if configuration.is_encrypted:
                 configuration.value = encrypt_data(value)
+                if configuration.key in smtp_fields and value and not configuration.value:
+                    raise serializers.ValidationError({"error": "Unable to protect the SMTP credential."})
             else:
                 configuration.value = value
             bulk_configurations.append(configuration)
@@ -107,6 +143,8 @@ class DisableEmailFeatureEndpoint(BaseAPIView):
     @invalidate_cache(path="/api/instances/", user=False)
     @transaction.atomic
     def delete(self, request):
+        if not settings.SKIP_ENV_VAR:
+            return Response({"error": "Email is managed by environment variables."}, status=status.HTTP_400_BAD_REQUEST)
         Instance.objects.select_for_update().first()
         clear_smtp()
         InstanceConfiguration.objects.filter(key__in=PRIVATE_KEYS).update(value="")
