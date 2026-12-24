@@ -445,19 +445,69 @@ def test_resend_limit_does_not_hide_entry_for_latest_code(client, account):
     assert client.session[SESSION_KEY] == str(account.pk)
 
 
-def test_late_delivery_failure_does_not_cancel_newer_resend(client, account):
+@pytest.mark.parametrize("late_failure", [True, False])
+def test_late_delivery_does_not_cancel_newer_resend(client, account, late_failure):
     password_login(client, account)
     handle = client.cookies["plane_email_challenge"].value
 
     def send_again():
         with patch("plane.authentication.email_verification.EmailMessage.send", return_value=1):
             issue_code(read_challenge(handle, "app"), handle)
-        raise OSError("the previous delivery failed")
+        if late_failure:
+            raise OSError("the previous delivery failed")
+        return 1
 
     with (
         patch("plane.authentication.email_verification.secrets.randbelow", side_effect=[111111, 222222]),
         patch("plane.authentication.email_verification.EmailMessage.send", side_effect=send_again),
     ):
-        assert post_verification(client, VERIFY, {"action": "resend"}).status_code == 400
+        response = post_verification(client, VERIFY, {"action": "resend"})
+        assert response.status_code == (400 if late_failure else 200)
     assert post_verification(client, VERIFY, {"code": "222222"}).status_code == 302
     assert client.session[SESSION_KEY] == str(account.pk)
+
+
+def test_failed_resend_keeps_delivered_code_and_original_expiry(client, account):
+    password_login(client, account)
+    old_code = last_code()
+    key = _challenge_key(client.cookies["plane_email_challenge"].value)
+    deadline = redis_instance().pexpiretime(key)
+    with patch("plane.authentication.email_verification.EmailMessage.send", return_value=0):
+        response = post_verification(client, VERIFY, {"action": "resend", "trust_browser": "1"})
+    assert response.status_code == 400
+    assert b'name="code"' in response.content and b"previous code" in response.content
+    assert redis_instance().pexpiretime(key) == deadline
+    assert post_verification(client, VERIFY, {"code": old_code}).status_code == 302
+    assert client.session[SESSION_KEY] == str(account.pk)
+
+
+def test_failed_resend_cannot_restore_an_expired_challenge(client, account):
+    password_login(client, account)
+    key = _challenge_key(client.cookies["plane_email_challenge"].value)
+
+    def expire_during_delivery():
+        redis_instance().delete(key)
+        raise OSError("delivery failed")
+
+    with patch("plane.authentication.email_verification.EmailMessage.send", side_effect=expire_during_delivery):
+        response = post_verification(client, VERIFY, {"action": "resend"})
+    assert response.status_code == 400
+    assert not redis_instance().exists(key)
+    assert b'name="code"' not in response.content
+    assert SESSION_KEY not in client.session
+
+
+def test_delivered_code_is_usable_while_a_resend_is_in_flight(client, account):
+    password_login(client, account)
+    previous = last_code()
+    handle = client.cookies["plane_email_challenge"].value
+    results = []
+
+    def delayed_delivery():
+        results.append(verify_code(handle, read_challenge(handle, "app"), previous))
+        return 1
+
+    with patch("plane.authentication.email_verification.EmailMessage.send", side_effect=delayed_delivery):
+        post_verification(client, VERIFY, {"action": "resend"})
+    assert results == ["valid"]
+    assert read_challenge(handle, "app") is None

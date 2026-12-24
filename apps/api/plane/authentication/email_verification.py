@@ -116,28 +116,40 @@ def read_challenge(handle, scope):
     return data if data["scope"] == scope else None
 
 
-# A resend may only rotate a live challenge. Keep its original expiry and
-# share delivery/guess budgets across browser sessions for the same account.
+# Reserve the send budget before calling the provider. Number overlapping
+# resends without invalidating the delivered code while mail is in flight.
 ISSUE_CODE = """
+local challenge
 if ARGV[1] ~= '' then
     local current = redis.call('GET', KEYS[1])
-    if not current or cjson.decode(current).digest ~= ARGV[1] then return 'expired' end
+    if not current then return 'expired' end
+    challenge = cjson.decode(current)
+    if challenge.digest ~= ARGV[1] then return 'expired' end
 end
 if tonumber(redis.call('GET', KEYS[3]) or 0) >= tonumber(ARGV[5]) then return 'limited' end
 local sends = redis.call('INCR', KEYS[2])
 if sends == 1 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
 if sends > tonumber(ARGV[4]) then return 'limited' end
-if ARGV[1] == '' then
+if not challenge then
     redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
-else
-    redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
+    return 0
 end
-return 'ok'
+challenge.requested = (challenge.requested or 0) + 1
+redis.call('SET', KEYS[1], cjson.encode(challenge), 'KEEPTTL')
+return challenge.requested
 """
 
-DISCARD_FAILED_DELIVERY = """
+ACTIVATE_RESEND = """
 local current = redis.call('GET', KEYS[1])
-if current and cjson.decode(current).digest == ARGV[1] then redis.call('DEL', KEYS[1]) end
+if not current then return 0 end
+local challenge = cjson.decode(current)
+local sequence = tonumber(ARGV[1])
+if sequence > (challenge.delivered or 0) then
+    challenge.delivered = sequence
+    challenge.digest = ARGV[2]
+    redis.call('SET', KEYS[1], cjson.encode(challenge), 'KEEPTTL')
+end
+return 1
 """
 
 VERIFY_CODE = """
@@ -163,21 +175,23 @@ def issue_code(data, handle=None):
     code = f"{secrets.randbelow(1_000_000):06d}"
     digest = _digest("code", f"{handle}:{code}")
     budget = _budget_key(data["email"])
-    result = redis_instance().eval(
+    redis = redis_instance()
+    key = _challenge_key(handle)
+    sequence = redis.eval(
         ISSUE_CODE,
         3,
-        _challenge_key(handle),
+        key,
         budget + ":sent",
         budget,
         data.get("digest", ""),
-        json.dumps({**data, "digest": digest}),
+        "" if "digest" in data else json.dumps({**data, "digest": digest}),
         CODE_LIFETIME,
         SEND_LIMIT,
         MAGIC_CODE_FAILED_ATTEMPT_LIMIT,
     )
-    if result == b"limited":
+    if sequence == b"limited":
         raise VerificationError("Too many code requests or attempts. Try again later.", status=429)
-    if result != b"ok":
+    if not isinstance(sequence, int):
         raise VerificationError("This verification has expired. Start again.")
 
     purpose = "confirm two-step verification settings" if data["scope"] == "policy" else "sign in"
@@ -197,8 +211,13 @@ def issue_code(data, handle=None):
     except Exception:
         accepted = 0
     if accepted != 1:
-        redis_instance().eval(DISCARD_FAILED_DELIVERY, 1, _challenge_key(handle), digest)
+        if sequence:
+            raise VerificationError("Plane could not send a new code. Use your previous code if it has not expired.")
+        # A new handle is private until the first send succeeds.
+        redis.delete(key)
         raise VerificationError("Plane could not send a verification code. Try again or contact your administrator.")
+    if sequence and not redis.eval(ACTIVATE_RESEND, 1, key, sequence, digest):
+        raise VerificationError("This verification has expired. Start again.")
     return handle
 
 
