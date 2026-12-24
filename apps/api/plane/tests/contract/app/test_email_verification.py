@@ -1,0 +1,422 @@
+# Copyright (c) 2023-present Plane Software, Inc. and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# See the LICENSE file for details.
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from django.conf import settings
+from django.contrib.auth import SESSION_KEY
+from django.core import mail
+from django.core.cache import cache
+from django.test import Client
+from django.utils import timezone
+
+from plane.authentication.email_verification import (
+    SEND_LIMIT,
+    _challenge_key,
+    forget_browsers,
+    issue_code,
+    read_challenge,
+    trusted_generation,
+    verify_code,
+)
+from plane.authentication.rate_limit import MAGIC_CODE_FAILED_ATTEMPT_LIMIT
+from plane.authentication.views.app.password_management import generate_password_token
+from plane.authentication.views.verification import _login
+from plane.db.models import User
+from plane.license.models import Instance, InstanceAdmin, InstanceConfiguration
+from plane.settings.redis import redis_instance
+
+pytestmark = [pytest.mark.contract, pytest.mark.django_db]
+PASSWORD = "Example-test-only!84519"
+VERIFY = "/auth/email-verification/"
+POLICY = "/api/instances/email-verification/"
+
+
+def configure(key, value):
+    InstanceConfiguration.objects.update_or_create(key=key, defaults={"value": value, "category": "AUTHENTICATION"})
+
+
+@pytest.fixture
+def client():
+    return Client(HTTP_USER_AGENT="Mozilla/5.0")
+
+
+@pytest.fixture
+def account(settings):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": uuid4().hex}}
+    settings.APP_BASE_URL = settings.WEB_URL = "https://plane.example.org"
+    settings.SKIP_ENV_VAR = True
+    settings.SESSION_COOKIE_SECURE = True
+    instance = Instance.objects.create(
+        instance_id=str(uuid4()), current_version="test", last_checked_at=timezone.now(), is_setup_done=True
+    )
+    configure("EMAIL_HOST", "smtp.example.org")
+    configure("ENABLE_EMAIL_PASSWORD", "1")
+    configure("ENABLE_MAGIC_LINK_LOGIN", "0")
+    configure("REQUIRE_EMAIL_CODE", "1")
+    user = User(email=f"{uuid4().hex}@example.org", username=uuid4().hex)
+    user.set_password(PASSWORD)
+    user.save()
+    InstanceAdmin.objects.create(user=user, instance=instance)
+    return user
+
+
+def password_login(browser, user, path="/auth/sign-in/", **kwargs):
+    return browser.post(path, {"email": user.email, "password": PASSWORD, "next_path": "/team/issues/", **kwargs})
+
+
+def last_code():
+    message = mail.outbox[-1]
+    code = re.search(r"\b\d{6}\b", message.body).group()
+    assert code not in message.subject
+    return code
+
+
+def test_password_does_not_log_in_or_accept_invitations_before_code(client, account):
+    with patch("plane.authentication.utils.user_auth_workflow.process_workspace_project_invitations") as accept:
+        assert password_login(client, account).url == VERIFY
+        assert settings.SESSION_COOKIE_NAME not in client.cookies
+        account.refresh_from_db()
+        assert account.last_login_time is None
+        accept.assert_not_called()
+        assert len(mail.outbox) == 1 and mail.outbox[0].to == [account.email]
+        page = client.get(VERIFY)
+        assert page.status_code == 200 and b"Trust this browser" in page.content
+        assert last_code().encode() not in page.content
+        response = client.post(VERIFY, {"code": last_code()})
+        assert response.url == "https://plane.example.org/?next_path=/team/issues/"
+        assert client.session[SESSION_KEY] == str(account.pk)
+        accept.assert_called_once_with(user=account)
+
+
+def test_trust_defaults_off_and_only_skips_code_after_correct_password(client, account):
+    assert password_login(client, account).url == VERIFY
+    assert client.post(VERIFY, {"code": last_code()}).status_code == 302
+    client.post("/auth/sign-out/")
+    assert password_login(client, account).url == VERIFY
+    assert len(mail.outbox) == 2
+    response = client.post(VERIFY, {"code": last_code(), "trust_browser": "1"})
+    cookie = response.cookies["plane_trusted_browser"]
+    assert cookie["httponly"] and cookie["secure"] and cookie["samesite"] == "Lax" and cookie["max-age"]
+    client.post("/auth/sign-out/")
+    assert "AUTHENTICATION_FAILED" in password_login(client, account, password="wrong").url
+    assert SESSION_KEY not in client.session
+    assert password_login(client, account).url != VERIFY
+    assert client.session[SESSION_KEY] == str(account.pk)
+    assert len(mail.outbox) == 2
+    assert password_login(Client(), account).url == VERIFY
+    assert client.post("/auth/forget-trusted-browsers/").status_code == 204
+    client.post("/auth/sign-out/")
+    assert password_login(client, account).url == VERIFY
+
+
+def test_disabled_policy_keeps_password_login_without_email(client, account):
+    configure("REQUIRE_EMAIL_CODE", "0")
+    assert password_login(client, account).url != VERIFY
+    assert client.session[SESSION_KEY] == str(account.pk)
+    assert not mail.outbox
+
+
+@pytest.fixture
+def admin_session(client, account):
+    client.force_login(account)
+    client.cookies[settings.ADMIN_SESSION_COOKIE_NAME] = client.cookies[settings.SESSION_COOKIE_NAME].value
+    del client.cookies[settings.SESSION_COOKIE_NAME]
+    return client
+
+
+def test_policy_is_admin_only(admin_session, account):
+    assert Client().post(POLICY, {"action": "send"}).status_code == 401
+    InstanceAdmin.objects.filter(user=account).delete()
+    assert admin_session.post(POLICY, {"action": "send"}).status_code == 403
+    assert not mail.outbox
+
+
+def test_policy_requires_admin_mailbox_confirmation_and_protects_prerequisites(admin_session, account):
+    configure("REQUIRE_EMAIL_CODE", "0")
+    config = "/api/instances/configurations/"
+    assert admin_session.patch(config, {"REQUIRE_EMAIL_CODE": "1"}, content_type="application/json").status_code == 400
+    assert admin_session.post(POLICY, {"action": "enable", "code": "123456"}).status_code == 400
+    configure("ENABLE_MAGIC_LINK_LOGIN", "1")
+    assert admin_session.post(POLICY, {"action": "send"}).status_code == 400
+    configure("ENABLE_MAGIC_LINK_LOGIN", "0")
+    configure("EMAIL_HOST", "")
+    assert admin_session.post(POLICY, {"action": "send"}).status_code == 400
+    assert not mail.outbox
+    configure("EMAIL_HOST", "smtp.example.org")
+    assert admin_session.post(POLICY, {"action": "send", "email": "other@example.org"}).status_code == 200
+    assert mail.outbox[-1].to == [account.email]
+    code = last_code()
+    assert admin_session.post(POLICY, {"action": "enable", "code": "wrong"}).status_code == 400
+    assert InstanceConfiguration.objects.get(key="REQUIRE_EMAIL_CODE").value == "0"
+    assert admin_session.post(POLICY, {"action": "enable", "code": code}).status_code == 200
+    assert InstanceConfiguration.objects.get(key="REQUIRE_EMAIL_CODE").value == "1"
+    assert admin_session.post(POLICY, {"action": "disable", "code": code}).status_code == 400
+    for changes in ({"ENABLE_MAGIC_LINK_LOGIN": "1"}, {"ENABLE_EMAIL_PASSWORD": "0"}, {"REQUIRE_EMAIL_CODE": "0"}):
+        assert admin_session.patch(config, changes, content_type="application/json").status_code == 400
+    assert admin_session.delete(config + "disable-email-feature/").status_code == 400
+    assert admin_session.post(POLICY, {"action": "send"}).status_code == 200
+    assert admin_session.post(POLICY, {"action": "disable", "code": last_code()}).status_code == 200
+    assert InstanceConfiguration.objects.get(key="REQUIRE_EMAIL_CODE").value == "0"
+
+
+def test_alternate_email_code_login_cannot_replace_second_step(client, account):
+    configure("ENABLE_MAGIC_LINK_LOGIN", "1")
+    for base in ("/auth/", "/auth/spaces/"):
+        with patch("plane.bgtasks.magic_link_code_task.magic_link.delay") as enqueue:
+            response = client.post(base + "magic-generate/", {"email": account.email})
+            assert response.status_code == 400
+            enqueue.assert_not_called()
+        assert client.post(base + "email-check/", {"email": "new@example.org"}).json()["status"] == "CREDENTIAL"
+
+
+def test_delivery_failure_never_admits_unverified_user(client, account):
+    with patch("plane.authentication.email_verification.EmailMessage.send", side_effect=OSError("sensitive")):
+        response = password_login(client, account)
+    assert response.status_code == 400 and b"sensitive" not in response.content
+    assert SESSION_KEY not in client.session
+    assert client.get(VERIFY).status_code == 400
+
+
+def test_resends_rotate_code_without_renewing_time_or_attempts(client, account):
+    with patch("plane.authentication.email_verification.secrets.randbelow", side_effect=[123456, 12345]):
+        assert password_login(client, account).url == VERIFY
+        handle = client.cookies["plane_email_challenge"].value
+        redis = redis_instance()
+        key = _challenge_key(handle)
+        deadline = redis.pexpiretime(key)
+        assert PASSWORD.encode() not in redis.get(key)
+        for _ in range(MAGIC_CODE_FAILED_ATTEMPT_LIMIT - 1):
+            assert client.post(VERIFY, {"code": "wrong"}).status_code == 400
+        assert client.post(VERIFY, {"action": "resend"}).status_code == 200
+        assert last_code() == "012345"
+        assert redis.pexpiretime(key) == deadline
+        assert client.post(VERIFY, {"code": "123456"}).status_code == 429
+        assert not redis.exists(key)
+        assert client.post(VERIFY, {"code": last_code()}).status_code == 400
+        assert SESSION_KEY not in client.session
+
+
+def test_code_bound_to_browser_and_consumed_once(client, account):
+    password_login(client, account)
+    code = last_code()
+    other = Client(HTTP_USER_AGENT="Mozilla/5.0")
+    assert other.post(VERIFY, {"code": code}).status_code == 400
+    other.cookies["plane_email_challenge"] = client.cookies["plane_email_challenge"].value
+    assert client.post(VERIFY, {"code": code}).status_code == 302
+    assert other.post(VERIFY, {"code": code}).status_code == 400
+    assert SESSION_KEY not in other.session
+
+
+@pytest.mark.parametrize("event", ["expired", "password", "email", "disabled", "policy"])
+def test_stale_challenge_cannot_create_session(client, account, event):
+    assert password_login(client, account).url == VERIFY
+    if event == "expired":
+        redis_instance().delete(_challenge_key(client.cookies["plane_email_challenge"].value))
+    elif event == "password":
+        account.set_password("different")
+        account.save()
+    elif event == "email":
+        account.email = "different@example.org"
+        account.save()
+    elif event == "disabled":
+        account.is_active = False
+        account.save()
+    else:
+        configure("REQUIRE_EMAIL_CODE", "0")
+        configure("REQUIRE_EMAIL_CODE", "1")
+    assert client.post(VERIFY, {"code": last_code(), "trust_browser": "1"}).status_code == 400
+    assert SESSION_KEY not in client.session and "plane_trusted_browser" not in client.cookies
+
+
+@pytest.mark.parametrize("event", ["password", "email", "policy", "tamper", "other_account"])
+def test_trust_is_bound_to_account_and_policy(client, account, event):
+    password_login(client, account)
+    assert client.post(VERIFY, {"code": last_code(), "trust_browser": "1"}).status_code == 302
+    client.post("/auth/sign-out/")
+    if event == "password":
+        # A reset even to the same password must invalidate trust.
+        account.set_password(PASSWORD)
+        account.save()
+    elif event == "email":
+        account.email = "changed@example.org"
+        account.save()
+    elif event == "policy":
+        configure("REQUIRE_EMAIL_CODE", "0")
+        configure("REQUIRE_EMAIL_CODE", "1")
+    elif event == "tamper":
+        client.cookies["plane_trusted_browser"] = client.cookies["plane_trusted_browser"].value + "x"
+    else:
+        account = User.objects.create_user(username=uuid4().hex, email="other@example.org", password=PASSWORD)
+    assert password_login(client, account).url == VERIFY
+    assert SESSION_KEY not in client.session
+    assert len(mail.outbox) == 2
+
+
+def test_space_and_admin_have_separate_trust_and_sessions(client, account):
+    space = "/auth/spaces/email-verification/"
+    admin = "/api/instances/admins/email-verification/"
+    assert password_login(client, account, "/auth/spaces/sign-in/").url == space
+    assert client.post(VERIFY, {"code": last_code()}).status_code == 400
+    assert client.post(space, {"code": last_code(), "trust_browser": "1"}).url.endswith("/spaces/team/issues/")
+    assert settings.ADMIN_SESSION_COOKIE_NAME not in client.cookies
+    assert password_login(client, account, "/api/instances/admins/sign-in/").url == admin
+    assert settings.ADMIN_SESSION_COOKIE_NAME not in client.cookies
+    response = client.post(admin, {"code": last_code(), "trust_browser": "1"})
+    assert response.url.endswith("/god-mode/general/")
+    assert (
+        response.cookies[settings.ADMIN_SESSION_COOKIE_NAME].value != client.cookies[settings.SESSION_COOKIE_NAME].value
+    )
+    client.post("/api/instances/admins/sign-out/")
+    assert password_login(client, account, "/api/instances/admins/sign-in/").url.endswith("/god-mode/general/")
+    assert len(mail.outbox) == 2
+
+
+def test_admin_role_is_rechecked_before_verification(client, account):
+    url = password_login(client, account, "/api/instances/admins/sign-in/").url
+    InstanceAdmin.objects.filter(user=account).delete()
+    assert client.post(url, {"code": last_code()}).status_code == 400
+    assert settings.ADMIN_SESSION_COOKIE_NAME not in client.cookies
+
+
+@pytest.mark.parametrize("correct", [True, False])
+def test_concurrent_verification_is_atomic(client, account, correct):
+    password_login(client, account)
+    handle = client.cookies["plane_email_challenge"].value
+    data = read_challenge(handle, "app")
+    submissions = MAGIC_CODE_FAILED_ATTEMPT_LIMIT
+    start = Barrier(submissions)
+    code = last_code() if correct else "invalid"
+
+    def submit(_):
+        start.wait()
+        return verify_code(handle, data, code)
+
+    with ThreadPoolExecutor(max_workers=submissions) as pool:
+        results = list(pool.map(submit, range(submissions)))
+    assert results.count("valid" if correct else "limited") == 1
+    assert results.count("expired" if correct else "invalid") == submissions - 1
+    assert not read_challenge(handle, "app")
+
+
+@pytest.mark.parametrize("base", ["/auth/", "/auth/spaces/"])
+def test_signup_does_not_create_account_before_verification(client, account, base):
+    email = f"new-{uuid4().hex}@example.org"
+    url = base + "email-verification/"
+    result = client.post(base + "sign-up/", {"email": email, "password": PASSWORD})
+    assert result.url == url
+    assert not User.objects.filter(email=email).exists()
+    assert SESSION_KEY not in client.session
+    assert client.post(url, {"code": last_code()}).status_code == 302
+    user = User.objects.get(email=email)
+    assert user.is_email_verified and user.check_password(PASSWORD)
+    assert client.session[SESSION_KEY] == str(user.pk)
+
+
+def test_csrf_required_for_confirmation_and_revocation(account):
+    browser = Client(enforce_csrf_checks=True, HTTP_USER_AGENT="Mozilla/5.0")
+    token = browser.get("/auth/get-csrf-token/").json()["csrf_token"]
+    assert password_login(browser, account, csrfmiddlewaretoken=token).url == VERIFY
+    assert browser.post(VERIFY, {"code": last_code()}).status_code == 403
+    assert SESSION_KEY not in browser.session
+    verify = browser.post(VERIFY, {"csrfmiddlewaretoken": token, "code": last_code(), "trust_browser": "1"})
+    assert verify.status_code == 302
+    assert browser.post("/auth/forget-trusted-browsers/", {"csrfmiddlewaretoken": token}).status_code == 403
+    token = browser.get("/auth/get-csrf-token/").json()["csrf_token"]
+    browser.post("/auth/sign-out/", {"csrfmiddlewaretoken": token})
+    assert password_login(browser, account, csrfmiddlewaretoken=token).url != VERIFY
+    assert browser.session[SESSION_KEY] == str(account.pk)
+    assert len(mail.outbox) == 1
+
+
+def test_revocation_during_trusted_login_cannot_recreate_trust(client, account):
+    password_login(client, account)
+    client.post(VERIFY, {"code": last_code(), "trust_browser": "1"})
+    client.post("/auth/sign-out/")
+
+    def revoke(*args, **kwargs):
+        forget_browsers(account)
+        return _login(*args, **kwargs)
+
+    with patch("plane.authentication.views.verification._login", side_effect=revoke):
+        assert password_login(client, account).url != VERIFY
+    client.post("/auth/sign-out/")
+    assert password_login(client, account).url == VERIFY
+
+
+def test_recovery_link_does_not_log_in_or_keep_trust(client, account):
+    password_login(client, account)
+    client.post(VERIFY, {"code": last_code(), "trust_browser": "1"})
+    client.post("/auth/sign-out/")
+    account.refresh_from_db()
+    uid, token = generate_password_token(account)
+    new_password = "Updated!testPassword42-Different"
+    response = client.post(f"/auth/reset-password/{uid}/{token}/", {"password": new_password})
+    assert "success=True" in response.url and SESSION_KEY not in client.session
+    assert password_login(client, account, password=new_password).url == VERIFY
+    assert len(mail.outbox) == 2
+
+
+def test_browser_trust_survives_startup_cache_clear(client, account):
+    password_login(client, account)
+    client.post(VERIFY, {"code": last_code(), "trust_browser": "1"})
+    client.post("/auth/sign-out/")
+    # Both API entrypoints run clear_cache. The fixture isolates this in a per-test LocMemCache.
+    cache.clear()
+    assert password_login(client, account).url != VERIFY
+    assert client.session[SESSION_KEY] == str(account.pk)
+    assert len(mail.outbox) == 1
+
+
+def test_trusted_login_rechecks_password_after_concurrent_reset(client, account):
+    password_login(client, account)
+    client.post(VERIFY, {"code": last_code(), "trust_browser": "1"})
+    client.post("/auth/sign-out/")
+
+    def change_password(*args):
+        generation = trusted_generation(*args)
+        account.set_password("New example password")
+        account.save(update_fields=["password"])
+        return generation
+
+    with patch("plane.authentication.views.verification.trusted_generation", side_effect=change_password):
+        response = password_login(client, account)
+    assert response.status_code == 400
+    assert SESSION_KEY not in client.session
+    account.refresh_from_db()
+    assert account.check_password("New example password")
+
+
+def test_resend_limit_does_not_hide_entry_for_latest_code(client, account):
+    password_login(client, account)
+    for _ in range(SEND_LIMIT - 1):
+        assert client.post(VERIFY, {"action": "resend"}).status_code == 200
+    response = client.post(VERIFY, {"action": "resend", "trust_browser": "1"})
+    assert response.status_code == 429 and b'name="code"' in response.content
+    assert len(mail.outbox) == SEND_LIMIT
+    assert client.post(VERIFY, {"code": last_code()}).status_code == 302
+    assert client.session[SESSION_KEY] == str(account.pk)
+
+
+def test_late_delivery_failure_does_not_cancel_newer_resend(client, account):
+    password_login(client, account)
+    handle = client.cookies["plane_email_challenge"].value
+
+    def send_again():
+        with patch("plane.authentication.email_verification.EmailMessage.send", return_value=1):
+            issue_code(read_challenge(handle, "app"), handle)
+        raise OSError("the previous delivery failed")
+
+    with (
+        patch("plane.authentication.email_verification.secrets.randbelow", side_effect=[111111, 222222]),
+        patch("plane.authentication.email_verification.EmailMessage.send", side_effect=send_again),
+    ):
+        assert client.post(VERIFY, {"action": "resend"}).status_code == 400
+    assert client.post(VERIFY, {"code": "222222"}).status_code == 302
+    assert client.session[SESSION_KEY] == str(account.pk)

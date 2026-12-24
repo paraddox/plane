@@ -21,6 +21,7 @@ import { canDisableAuthMethod } from "@/helpers/authentication";
 // hooks
 import { useAuthenticationModes } from "@/hooks/oauth";
 import { useInstance } from "@/hooks/store";
+import { EmailVerificationSettings } from "./email-verification";
 // types
 import type { Route } from "./+types/page";
 
@@ -143,6 +144,7 @@ const InstanceAuthenticationPage = observer(function InstanceAuthenticationPage(
               </div>
             </div>
           </div>
+          <EmailVerificationSettings disabled={isSubmitting} />
           <div className="text-lg pt-6 font-medium">Available authentication modes</div>
           {authenticationModes.map((method) => (
             <AuthenticationMethodCard

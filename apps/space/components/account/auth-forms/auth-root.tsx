@@ -134,8 +134,9 @@ export const AuthRoot = observer(function AuthRoot() {
   };
 
   // generating the unique code
-  const generateEmailUniqueCode = async (email: string): Promise<{ code: string } | undefined> => {
-    const payload = { email: email };
+  const generateEmailUniqueCode = async (address: string): Promise<{ code: string } | undefined> => {
+    if (!isSMTPConfigured || !isMagicLoginEnabled) return;
+    const payload = { email: address };
     return await authService
       .generateUniqueCode(payload)
       .then(() => ({ code: "" }))
@@ -173,6 +174,7 @@ export const AuthRoot = observer(function AuthRoot() {
             mode={authMode}
             isPasswordAutoset={isPasswordAutoset}
             isSMTPConfigured={isSMTPConfigured}
+            isMagicLoginEnabled={isSMTPConfigured && isMagicLoginEnabled}
             email={email}
             nextPath={nextPath}
             handleEmailClear={() => {
@@ -185,7 +187,7 @@ export const AuthRoot = observer(function AuthRoot() {
             }}
           />
         )}
-        <TermsAndConditions isSignUp={authMode === EAuthModes.SIGN_UP ? true : false} />
+        <TermsAndConditions isSignUp={authMode === EAuthModes.SIGN_UP} />
       </div>
     </div>
   );

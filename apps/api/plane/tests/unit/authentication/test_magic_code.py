@@ -28,6 +28,7 @@ def challenge():
         patch("plane.authentication.provider.credentials.magic_code.redis_instance", return_value=client),
         patch("plane.authentication.provider.credentials.magic_code.get_configuration_value", return_value=("1",)),
         patch("plane.authentication.provider.credentials.magic_code.is_email_configured", return_value=True),
+        patch("plane.authentication.provider.credentials.magic_code.policy_version", return_value=None),
         patch("plane.authentication.provider.credentials.magic_code.User") as user,
     ):
         user.objects.filter.return_value.exists.return_value = True

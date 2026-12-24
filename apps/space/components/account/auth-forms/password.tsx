@@ -20,6 +20,7 @@ type Props = {
   email: string;
   isPasswordAutoset: boolean;
   isSMTPConfigured: boolean;
+  isMagicLoginEnabled: boolean;
   mode: EAuthModes;
   nextPath: string | undefined;
   handleEmailClear: () => void;
@@ -43,6 +44,7 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
   const { email, nextPath, isSMTPConfigured, handleAuthStep, handleEmailClear, mode } = props;
   // ref
   const formRef = useRef<HTMLFormElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
   // states
   const [csrfPromise, setCsrfPromise] = useState<Promise<{ csrf_token: string }> | undefined>(undefined);
   const [passwordFormData, setPasswordFormData] = useState<TPasswordFormValues>({ ...defaultValues, email });
@@ -59,6 +61,10 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
 
   const handleFormChange = (key: keyof TPasswordFormValues, value: string) =>
     setPasswordFormData((prev) => ({ ...prev, [key]: value }));
+
+  useEffect(() => {
+    if (document.activeElement === document.body) passwordRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (csrfPromise === undefined) {
@@ -79,14 +85,11 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
 
   const isButtonDisabled = useMemo(
     () =>
-      !isSubmitting &&
-      !!passwordFormData.password &&
-      (mode === EAuthModes.SIGN_UP
-        ? getPasswordStrength(passwordFormData.password) === E_PASSWORD_STRENGTH.STRENGTH_VALID &&
-          passwordFormData.password === passwordFormData.confirm_password
-        : true)
-        ? false
-        : true,
+      isSubmitting ||
+      !passwordFormData.password ||
+      (mode === EAuthModes.SIGN_UP &&
+        (getPasswordStrength(passwordFormData.password) !== E_PASSWORD_STRENGTH.STRENGTH_VALID ||
+          passwordFormData.password !== passwordFormData.confirm_password)),
     [isSubmitting, mode, passwordFormData.confirm_password, passwordFormData.password]
   );
 
@@ -152,7 +155,9 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
         <div className="relative flex items-center rounded-md bg-surface-1">
           <Input
             type={showPassword?.password ? "text" : "password"}
+            id="password"
             name="password"
+            ref={passwordRef}
             value={passwordFormData.password}
             onChange={(e) => handleFormChange("password", e.target.value)}
             placeholder="Enter password"
@@ -160,7 +165,6 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
             onFocus={() => setIsPasswordInputFocused(true)}
             onBlur={() => setIsPasswordInputFocused(false)}
             autoComplete="off"
-            autoFocus
           />
           {showPassword?.password ? (
             <EyeOff
@@ -224,7 +228,7 @@ export const AuthPasswordForm = observer(function AuthPasswordForm(props: Props)
                 "Go to workspace"
               )}
             </Button>
-            {isSMTPConfigured && (
+            {props.isMagicLoginEnabled && (
               <Button
                 type="button"
                 onClick={redirectToUniqueCodeSignIn}

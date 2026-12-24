@@ -48,6 +48,7 @@ export const AuthFormRoot = observer(function AuthFormRoot(props: TAuthFormRoot)
   const { config } = useInstance();
 
   const isSMTPConfigured = config?.is_smtp_configured || false;
+  const isMagicLoginEnabled = isSMTPConfigured && !!config?.is_magic_login_enabled;
 
   // submit handler- email verification
   const handleEmailVerification = async (data: IEmailCheckData) => {
@@ -73,7 +74,7 @@ export const AuthFormRoot = observer(function AuthFormRoot(props: TAuthFormRoot)
             setAuthStep(EAuthSteps.PASSWORD);
           }
         }
-        setIsExistingEmail(response.existing);
+        return setIsExistingEmail(response.existing);
       })
       .catch((error) => {
         const errorhandler = authErrorHandler(error?.error_code?.toString(), data?.email || undefined);
@@ -90,9 +91,9 @@ export const AuthFormRoot = observer(function AuthFormRoot(props: TAuthFormRoot)
   };
 
   // generating the unique code
-  const generateEmailUniqueCode = async (email: string): Promise<{ code: string } | undefined> => {
-    if (!isSMTPConfigured) return;
-    const payload = { email: email };
+  const generateEmailUniqueCode = async (address: string): Promise<{ code: string } | undefined> => {
+    if (!isMagicLoginEnabled) return;
+    const payload = { email: address };
     return await authService
       .generateUniqueCode(payload)
       .then(() => ({ code: "" }))
@@ -123,6 +124,7 @@ export const AuthFormRoot = observer(function AuthFormRoot(props: TAuthFormRoot)
       <AuthPasswordForm
         mode={authMode}
         isSMTPConfigured={isSMTPConfigured}
+        isMagicLoginEnabled={isMagicLoginEnabled}
         email={email}
         handleEmailClear={handleEmailClear}
         handleAuthStep={(step: EAuthSteps) => {

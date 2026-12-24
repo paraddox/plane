@@ -52,6 +52,7 @@ export interface IInstanceConfig {
   is_gitlab_enabled: boolean;
   is_gitea_enabled: boolean;
   is_magic_login_enabled: boolean;
+  is_email_verification_required: boolean;
   is_email_password_enabled: boolean;
   github_app_name: string | undefined;
   slack_client_id: string | undefined;
@@ -82,6 +83,7 @@ export interface IInstanceAdmin {
 }
 
 export type TInstanceConfigurationKeys =
+  | "REQUIRE_EMAIL_CODE"
   | TInstanceAIConfigurationKeys
   | TInstanceEmailConfigurationKeys
   | TInstanceImageConfigurationKeys

@@ -5,6 +5,7 @@
 import base64
 import io
 import json
+import re
 from datetime import timedelta
 from email import policy
 from email.parser import BytesParser
@@ -15,6 +16,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import requests
+from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import mail, signing
 from django.urls import reverse
@@ -548,6 +550,23 @@ def test_environment_smtp_and_graph_login_share_delivery_check(admin, sender, pr
     assert not is_email_configured()
     assert admin.post(GRAPH, {**sender, "action": "check"}, format="json").status_code == 400
     assert not provider[1]
+
+
+def test_two_step_sign_in_sends_the_code_through_graph(admin, sender, provider, client, create_user, user_data):
+    enable(admin, sender)
+    for key, value in (("ENABLE_EMAIL_PASSWORD", "1"), ("ENABLE_MAGIC_LINK_LOGIN", "0"), ("REQUIRE_EMAIL_CODE", "1")):
+        InstanceConfiguration.objects.update_or_create(key=key, defaults={"category": "AUTHENTICATION", "value": value})
+    response = client.post(
+        "/auth/sign-in/", {"email": create_user.email, "password": user_data["password"], "next_path": "/team/"}
+    )
+    assert response.url == "/auth/email-verification/" and SESSION_KEY not in client.session
+    (message,) = provider[1]
+    assert message["To"] == create_user.email
+    assert message["From"].addresses[0].addr_spec == sender["sender"]
+    code = re.search(r"\b\d{6}\b", message.get_body().get_content()).group()
+    assert code not in message["Subject"]
+    assert client.post(response.url, {"code": code}).status_code == 302
+    assert client.session[SESSION_KEY] == str(create_user.pk)
 
 
 def test_first_enable_skips_disabled_history_but_provider_switch_preserves_pending_mail(

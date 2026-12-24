@@ -71,6 +71,42 @@ Allow Exchange permissions to propagate before testing.
   switch or it expires. Remove the old certificate from Entra after verification.
   **Disable email** clears the active and pending credentials in Plane, not in Entra.
 
+## Optional email two-step verification
+
+This instance-wide setting is off by default. It protects password sign-ins to Plane,
+Spaces and instance administration. It does not change existing sessions, external
+identity providers or API keys. An email code helps against a leaked password alone,
+but not a compromised inbox or phishing. It is not a
+[NIST-approved out-of-band authenticator](https://pages.nist.gov/800-63-4/sp800-63b.html#sec3-1-3).
+
+1. Run the normal database migrations, serve Plane over HTTPS, and use the same
+   `SECRET_KEY`, PostgreSQL and Redis on all API replicas. Enable and test delivery
+   through Microsoft 365 or SMTP. Verify that users and admins can access their
+   account inboxes, and that passwordless users can set passwords before switching.
+2. In **Instance admin > Authentication**, enable **Passwords** and turn off
+   **Unique codes** (the passwordless login method). Under **Email two-step
+   verification**, select **Send setup code**, then enter the code from your
+   own inbox and select **Enable verification**. Keep the current admin session
+   open and test a new sign-in in a private window.
+3. After the password, enter the six-digit code in the browser that requested it.
+   The code expires ten minutes after the first request. Resending replaces the
+   code for that sign-in without resetting its expiry or failed-attempt count.
+   A failed delivery never completes sign-in.
+
+**Trust this browser** is unchecked by default. Checking it skips only the email
+step at future sign-ins, not the password. Trust belongs to the account and browser
+profile, not the whole machine. Instance admin trust is separate. Clearing cookies,
+changing the password or email, or disabling and re-enabling the policy requires
+verification again. The cookie renews on sign-in for up to
+[400 days](https://developer.chrome.com/blog/cookie-max-age-expires); browsers can
+discard it sooner. Use **Profile settings > Security > Forget trusted browsers**
+to revoke trust everywhere for your account without ending active sessions.
+
+To turn the policy off, confirm a fresh code in **Authentication** before disabling
+mail. If delivery fails, restore the provider first, using an existing admin session
+or a trusted admin browser. Without either, the instance operator must restore mail
+access. There is no password-only fallback for an untrusted browser.
+
 ## Optional activation emails
 
 The [Monday importer](../tools/monday-import/README.md) never sends mail. For manual

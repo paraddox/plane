@@ -197,6 +197,16 @@ class User(AbstractBaseUser, PermissionsMixin):
         )
 
 
+class UserBrowserTrust(models.Model):
+    """Deleting the generation revokes all of the user's trusted browser cookies."""
+
+    user = models.OneToOneField(User, primary_key=True, related_name="+", on_delete=models.CASCADE)
+    generation = models.UUIDField(default=uuid.uuid4, editable=False)
+
+    class Meta:
+        db_table = "user_browser_trust"
+
+
 class Profile(TimeAuditModel):
     SUNDAY = 0
     MONDAY = 1

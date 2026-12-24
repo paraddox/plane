@@ -10,6 +10,7 @@ import secrets
 
 # Module imports
 from plane.authentication.adapter.credential import CredentialAdapter
+from plane.authentication.email_verification import policy_version
 from plane.license.utils.instance_value import get_configuration_value
 from plane.license.utils.mail import is_email_configured
 from plane.settings.redis import redis_instance
@@ -65,7 +66,7 @@ class MagicCodeProvider(CredentialAdapter):
                 payload={"email": str(key)},
             )
 
-        if ENABLE_MAGIC_LINK_LOGIN == "0":
+        if ENABLE_MAGIC_LINK_LOGIN == "0" or policy_version():
             raise AuthenticationException(
                 error_code=AUTHENTICATION_ERROR_CODES["MAGIC_LINK_LOGIN_DISABLED"],
                 error_message="MAGIC_LINK_LOGIN_DISABLED",

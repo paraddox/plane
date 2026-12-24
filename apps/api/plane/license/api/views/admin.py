@@ -32,6 +32,7 @@ from plane.license.models import Instance, InstanceAdmin
 from plane.db.models import User, Profile
 from plane.utils.cache import cache_response, invalidate_cache
 from plane.authentication.utils.login import user_login
+from plane.authentication.views.verification import password_login
 from plane.authentication.utils.host import base_host, user_ip
 from plane.authentication.adapter.error import (
     AUTHENTICATION_ERROR_CODES,
@@ -358,19 +359,7 @@ class InstanceAdminSignInEndpoint(View):
                 "?" + urlencode(exc.get_error_dict()),
             )
             return HttpResponseRedirect(url)
-        # settings last active for the user
-        user.is_active = True
-        user.last_active = timezone.now()
-        user.last_login_time = timezone.now()
-        user.last_login_ip = get_client_ip(request=request)
-        user.last_login_uagent = request.META.get("HTTP_USER_AGENT")
-        user.token_updated_at = timezone.now()
-        user.save()
-
-        # get tokens for user
-        user_login(request=request, user=user, is_admin=True)
-        url = urljoin(base_host(request=request, is_admin=True), "general/")
-        return HttpResponseRedirect(url)
+        return password_login(request, "admin", admin=user)
 
 
 class InstanceAdminUserMeEndpoint(BaseAPIView):
