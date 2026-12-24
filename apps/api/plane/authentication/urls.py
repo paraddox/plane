@@ -4,6 +4,7 @@
 
 from django.urls import path
 
+from .views.verification import EmailVerificationView, forget_trusted_browsers
 from .views import (
     CSRFTokenEndpoint,
     ForgotPasswordEndpoint,
@@ -52,6 +53,9 @@ urlpatterns = [
     path("sign-up/", SignUpAuthEndpoint.as_view(), name="sign-up"),
     path("spaces/sign-in/", SignInAuthSpaceEndpoint.as_view(), name="space-sign-in"),
     path("spaces/sign-up/", SignUpAuthSpaceEndpoint.as_view(), name="space-sign-up"),
+    path("email-verification/", EmailVerificationView.as_view(), name="email-verification"),
+    path("spaces/email-verification/", EmailVerificationView.as_view(scope="space"), name="space-email-verification"),
+    path("forget-trusted-browsers/", forget_trusted_browsers, name="forget-trusted-browsers"),
     # signout
     path("sign-out/", SignOutAuthEndpoint.as_view(), name="sign-out"),
     path("spaces/sign-out/", SignOutAuthSpaceEndpoint.as_view(), name="space-sign-out"),

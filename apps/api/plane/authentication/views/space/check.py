@@ -23,6 +23,7 @@ from plane.authentication.adapter.error import (
     AuthenticationException,
 )
 from plane.authentication.rate_limit import AuthenticationThrottle
+from plane.authentication.email_verification import policy_version
 from plane.license.utils.instance_value import get_configuration_value
 from plane.license.utils.mail import is_email_configured
 
@@ -52,7 +53,7 @@ class EmailCheckSpaceEndpoint(APIView):
         )
 
         mail_configured = is_email_configured()
-        is_magic_login_enabled = ENABLE_MAGIC_LINK_LOGIN == "1"
+        is_magic_login_enabled = ENABLE_MAGIC_LINK_LOGIN == "1" and not policy_version()
 
         email = request.data.get("email", False)
 

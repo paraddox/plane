@@ -7,7 +7,7 @@
 import { useState } from "react";
 import { observer } from "mobx-react";
 import { Controller, useForm } from "react-hook-form";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, MonitorX } from "lucide-react";
 // plane imports
 import { E_PASSWORD_STRENGTH } from "@plane/constants";
 import { useTranslation } from "@plane/i18n";
@@ -21,6 +21,7 @@ import { ProfileSettingsHeading } from "@/components/settings/profile/heading";
 import { authErrorHandler, EAuthenticationErrorCodes, passwordErrors } from "@/helpers/authentication.helper";
 // hooks
 import { useUser } from "@/hooks/store/user";
+import { useInstance } from "@/hooks/store/use-instance";
 // services
 import { AuthService } from "@/services/auth.service";
 
@@ -47,7 +48,9 @@ const defaultShowPassword = {
 export const SecurityProfileSettings = observer(function SecurityProfileSettings() {
   // store
   const { data: currentUser, changePassword } = useUser();
+  const { config } = useInstance();
   // states
+  const [forgetting, setForgetting] = useState(false);
   const [showPassword, setShowPassword] = useState(defaultShowPassword);
   const [isPasswordInputFocused, setIsPasswordInputFocused] = useState(false);
   const [isRetryPasswordInputFocused, setIsRetryPasswordInputFocused] = useState(false);
@@ -73,6 +76,22 @@ export const SecurityProfileSettings = observer(function SecurityProfileSettings
 
   const handleShowPassword = (key: keyof typeof showPassword) =>
     setShowPassword((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  const forgetBrowsers = async () => {
+    setForgetting(true);
+    try {
+      await authService.forgetTrustedBrowsers();
+      setToast({
+        type: TOAST_TYPE.SUCCESS,
+        title: "Trusted browsers forgotten",
+        message: "Your next password sign-in will require an email code.",
+      });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Couldn't forget trusted browsers", message: "Please try again." });
+    } finally {
+      setForgetting(false);
+    }
+  };
 
   const handleChangePassword = async (formData: FormValues) => {
     const { old_password, new_password } = formData;
@@ -270,6 +289,24 @@ export const SecurityProfileSettings = observer(function SecurityProfileSettings
           </div>
         </div>
       </form>
+      {config?.is_email_verification_required && (
+        <section className="mt-8 space-y-3 border-t border-subtle pt-6 pb-6">
+          <ProfileSettingsHeading title="Trusted browsers" />
+          <p className="text-13 text-secondary">
+            Require an email code again on every browser at the next password sign-in. Current sessions stay signed in.
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            size="lg"
+            loading={forgetting}
+            onClick={() => void forgetBrowsers()}
+          >
+            <MonitorX className="size-4" />
+            Forget trusted browsers
+          </Button>
+        </section>
+      )}
     </div>
   );
 });

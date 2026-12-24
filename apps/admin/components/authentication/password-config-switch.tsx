@@ -33,7 +33,7 @@ export const PasswordLoginConfiguration = observer(function PasswordLoginConfigu
         updateConfig("ENABLE_EMAIL_PASSWORD", newEnableEmailPassword);
       }}
       size="sm"
-      disabled={disabled}
+      disabled={disabled || formattedConfig?.REQUIRE_EMAIL_CODE === "1"}
     />
   );
 });

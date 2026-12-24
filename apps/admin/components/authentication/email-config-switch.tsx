@@ -33,7 +33,7 @@ export const EmailCodesConfiguration = observer(function EmailCodesConfiguration
         updateConfig("ENABLE_MAGIC_LINK_LOGIN", newEnableMagicLogin);
       }}
       size="sm"
-      disabled={disabled}
+      disabled={disabled || formattedConfig?.REQUIRE_EMAIL_CODE === "1"}
     />
   );
 });

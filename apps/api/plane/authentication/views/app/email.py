@@ -10,10 +10,9 @@ from django.views import View
 
 # Module imports
 from plane.authentication.provider.credentials.email import EmailProvider
-from plane.authentication.utils.login import user_login
+from plane.authentication.views.verification import password_login
 from plane.license.models import Instance
 from plane.authentication.utils.host import base_host
-from plane.authentication.utils.redirection_path import get_redirection_path
 from plane.authentication.utils.user_auth_workflow import post_user_auth_workflow
 from plane.db.models import User
 from plane.authentication.adapter.error import (
@@ -114,22 +113,7 @@ class SignInAuthEndpoint(View):
                 is_signup=False,
                 callback=post_user_auth_workflow,
             )
-            user = provider.authenticate()
-            # Login the user and record his device info
-            user_login(request=request, user=user, is_app=True)
-            # Get the redirection path
-            if next_path:
-                path = next_path
-            else:
-                path = get_redirection_path(user=user)
-
-            # Get the safe redirect URL
-            url = get_safe_redirect_url(
-                base_url=base_host(request=request, is_app=True),
-                next_path=path,
-                params={},
-            )
-            return HttpResponseRedirect(url)
+            return password_login(request, "app", next_path, provider=provider)
         except AuthenticationException as e:
             params = e.get_error_dict()
             url = get_safe_redirect_url(
@@ -229,21 +213,7 @@ class SignUpAuthEndpoint(View):
                 is_signup=True,
                 callback=post_user_auth_workflow,
             )
-            user = provider.authenticate()
-            # Login the user and record his device info
-            user_login(request=request, user=user, is_app=True)
-            # Get the redirection path
-            if next_path:
-                path = next_path
-            else:
-                path = get_redirection_path(user=user)
-
-            url = get_safe_redirect_url(
-                base_url=base_host(request=request, is_app=True),
-                next_path=path,
-                params={},
-            )
-            return HttpResponseRedirect(url)
+            return password_login(request, "app", next_path, provider=provider)
         except AuthenticationException as e:
             params = e.get_error_dict()
             url = get_safe_redirect_url(

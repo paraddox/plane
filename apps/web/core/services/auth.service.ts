@@ -59,6 +59,11 @@ export class AuthService extends APIService {
       });
   }
 
+  async forgetTrustedBrowsers(): Promise<void> {
+    const { csrf_token } = await this.requestCSRFToken();
+    await this.post("/auth/forget-trusted-browsers/", {}, { headers: { "X-CSRFTOKEN": csrf_token } });
+  }
+
   async signOut(baseUrl: string): Promise<any> {
     await this.requestCSRFToken().then((data) => {
       const csrfToken = data?.csrf_token;
@@ -78,7 +83,7 @@ export class AuthService extends APIService {
 
       document.body.appendChild(form);
 
-      form.submit();
+      return form.submit();
     });
   }
 }

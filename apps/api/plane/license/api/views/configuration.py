@@ -25,6 +25,7 @@ from rest_framework.response import Response
 
 # Module imports
 from .base import BaseAPIView
+from plane.authentication.email_verification import POLICY_KEY, policy_version
 from plane.db.models import EmailNotificationLog
 from plane.license.api.permissions import InstanceAdminPermission
 from plane.license.models import Instance, InstanceConfiguration
@@ -106,6 +107,14 @@ class InstanceConfigurationEndpoint(BaseAPIView):
         if any(key in request.data for key in PRIVATE_KEYS):
             return Response({"error": "Use the Microsoft 365 email settings."}, status=status.HTTP_400_BAD_REQUEST)
         data = request.data.copy()
+        if POLICY_KEY in data:
+            raise serializers.ValidationError({"error": "Confirm the change in two-step verification settings."})
+        if "ENABLE_EMAIL_PASSWORD" in data or "ENABLE_MAGIC_LINK_LOGIN" in data:
+            Instance.objects.select_for_update().first()
+            if policy_version() and (
+                data.get("ENABLE_EMAIL_PASSWORD", "1") != "1" or data.get("ENABLE_MAGIC_LINK_LOGIN", "0") != "0"
+            ):
+                raise serializers.ValidationError({"error": "Turn off email two-step verification first."})
         smtp_fields = SMTP_KEYS.intersection(data)
         configurations = InstanceConfiguration.objects.filter(key__in=data.keys())
         if smtp_fields:
@@ -146,6 +155,8 @@ class DisableEmailFeatureEndpoint(BaseAPIView):
         if not settings.SKIP_ENV_VAR:
             return Response({"error": "Email is managed by environment variables."}, status=status.HTTP_400_BAD_REQUEST)
         Instance.objects.select_for_update().first()
+        if policy_version():
+            return Response({"error": "Turn off email two-step verification first."}, status=400)
         clear_smtp()
         InstanceConfiguration.objects.filter(key__in=PRIVATE_KEYS).update(value="")
         return Response(status=status.HTTP_200_OK)

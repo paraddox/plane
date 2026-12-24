@@ -99,7 +99,7 @@ class Adapter:
             )
         return
 
-    def __check_signup(self, email):
+    def check_signup(self, email):
         """Check if sign up is enabled or not and raise exception if not enabled"""
 
         # Get configuration value
@@ -223,7 +223,7 @@ class Adapter:
         user.last_active = timezone.now()
         user.last_login_time = timezone.now()
         user.last_login_ip = get_client_ip(request=self.request)
-        user.last_login_uagent = self.request.META.get("HTTP_USER_AGENT")
+        user.last_login_uagent = self.request.META.get("HTTP_USER_AGENT", "")
         user.token_updated_at = timezone.now()
         # If user is not active, send the activation email and set the user as active
         if not user.is_active:
@@ -300,7 +300,7 @@ class Adapter:
         # If user is not present, create a new user
         if not user:
             # New user
-            self.__check_signup(email)
+            self.check_signup(email)
 
             # Initialize user
             user = User(email=email, username=uuid.uuid4().hex)

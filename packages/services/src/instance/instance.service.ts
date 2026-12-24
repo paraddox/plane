@@ -116,6 +116,14 @@ export class InstanceService extends APIService {
       });
   }
 
+  async requestEmailVerification(): Promise<{ email: string; target: "enable" | "disable" }> {
+    return (await this.post("/api/instances/email-verification/", { action: "send" })).data;
+  }
+
+  async confirmEmailVerification(action: "enable" | "disable", code: string): Promise<void> {
+    await this.post("/api/instances/email-verification/", { action, code });
+  }
+
   async microsoftMail(): Promise<TMicrosoftMailSettings> {
     return (await this.get("/api/instances/email/microsoft365/")).data;
   }

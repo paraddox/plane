@@ -76,10 +76,16 @@ const InstanceEmailPage = observer(function InstanceEmailPage() {
               </div>
             )}
           </div>
-          {config?.managed && (smtp || active) && !confirmDisable && (
-            <Button size="lg" variant="secondary" disabled={busy} onClick={() => setConfirmDisable(true)}>
-              Disable email
-            </Button>
+          {formattedConfig?.REQUIRE_EMAIL_CODE === "1" ? (
+            <span className="text-13 text-secondary">Required for two-step verification</span>
+          ) : (
+            config?.managed &&
+            (smtp || active) &&
+            !confirmDisable && (
+              <Button size="lg" variant="secondary" disabled={busy} onClick={() => setConfirmDisable(true)}>
+                Disable email
+              </Button>
+            )
           )}
         </div>
       }

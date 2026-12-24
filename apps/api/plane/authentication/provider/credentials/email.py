@@ -59,7 +59,7 @@ class EmailProvider(CredentialAdapter):
             })
             return
         else:
-            user = User.objects.filter(email=self.key).first()
+            user = User.objects.using("default").filter(email=self.key).first()
 
             # User does not exists
             if not user:
@@ -93,4 +93,4 @@ class EmailProvider(CredentialAdapter):
                     "is_password_autoset": False,
                 },
             })
-            return
+            return user
