@@ -47,6 +47,7 @@
         {% if error %}<p role="alert" id="error">{{ error }}</p>{% endif %}
         <form action="{{ action }}" method="post">
           {% csrf_token %}
+          <input type="hidden" name="form_id" value="{{ form_id }}" />
           <label for="code">Verification code</label>
           <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
             required autofocus autocomplete="one-time-code" {% if error %}aria-invalid="true" aria-describedby="error"{% endif %} />

@@ -56,6 +56,7 @@ def _page(request, scope, *, data=None, error=None, resent=False, status=200):
         "email_verification.html",
         {
             "email": data["email"] if data else None,
+            "form_id": data["form_id"] if data else None,
             "action": reverse(ROUTES[scope]),
             "start_url": base_host(
                 request, is_app=scope == "app", is_space=scope == "space", is_admin=scope == "admin"
@@ -72,7 +73,14 @@ def _page(request, scope, *, data=None, error=None, resent=False, status=200):
 
 
 def _begin(request, scope, version, email, next_path, **identity):
-    data = {"email": email, "scope": scope, "version": version, "next_path": validate_next_path(next_path), **identity}
+    data = {
+        "email": email,
+        "scope": scope,
+        "version": version,
+        "next_path": validate_next_path(next_path),
+        "form_id": uuid4().hex,
+        **identity,
+    }
     try:
         handle = issue_code(data)
     except VerificationError as exc:
@@ -201,7 +209,7 @@ class EmailVerificationView(View):
             data = read_challenge(request.COOKIES.get(CHALLENGE_COOKIE), self.scope)
         except RedisError:
             return _page(request, self.scope, error=UNAVAILABLE, status=503)
-        if not data:
+        if not data or not data.get("form_id") or data["version"] != policy_version():
             return _page(request, self.scope, error=EXPIRED, status=400)
         return _page(request, self.scope, data=data)
 
@@ -210,7 +218,10 @@ class EmailVerificationView(View):
         handle = request.COOKIES.get(CHALLENGE_COOKIE)
         try:
             data = read_challenge(handle, scope)
-            if not data or data["version"] != policy_version():
+            # Tabs share the cookie. A form from an earlier sign-in must not act on a newer one.
+            if not data or not data.get("form_id") or data["form_id"] != request.POST.get("form_id"):
+                raise VerificationError(EXPIRED)
+            if data["version"] != policy_version():
                 raise VerificationError(EXPIRED)
             if is_authentication_rate_limited(request, scope="email_verification", identifier=data["email"]):
                 return _page(request, scope, error="Too many attempts. Try again later.", status=429)

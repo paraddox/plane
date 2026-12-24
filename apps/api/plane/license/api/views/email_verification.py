@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+import json
 import os
 
+from django.conf import settings
 from django.db import transaction
+from django.utils.crypto import salted_hmac
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 from redis.exceptions import RedisError
@@ -22,14 +25,15 @@ from plane.authentication.email_verification import (
 )
 from plane.authentication.rate_limit import is_authentication_rate_limited
 from plane.license.models import Instance, InstanceConfiguration
-from plane.license.utils.instance_value import get_configuration_value
+from plane.license.utils.instance_value import get_configuration_value, get_email_configuration
 from plane.license.utils.mail import is_email_configured
+from plane.license.utils.microsoft365 import ACTIVE
 from plane.utils.cache import invalidate_cache_directly
 
 from .base import BaseAPIView
 
 
-def _check_enrollment():
+def _enrollment_delivery_proof():
     password, magic = get_configuration_value(
         [
             {"key": "ENABLE_EMAIL_PASSWORD", "default": os.environ.get("ENABLE_EMAIL_PASSWORD", "1")},
@@ -40,6 +44,16 @@ def _check_enrollment():
         raise VerificationError("Enable Passwords and turn off Unique codes first.")
     if not is_email_configured():
         raise VerificationError("Configure and test email delivery first.")
+
+    # Bind setup to the active Graph credential or effective SMTP settings, never a pending certificate.
+    graph = None
+    if settings.SKIP_ENV_VAR:
+        graph = (
+            InstanceConfiguration.objects.using("default").filter(key=ACTIVE).values_list("value", flat=True).first()
+        )
+    return salted_hmac(
+        "plane.email-verification.delivery", graph or json.dumps(get_email_configuration()), algorithm="sha256"
+    ).hexdigest()
 
 
 @method_decorator(sensitive_post_parameters("code"), name="dispatch")
@@ -56,13 +70,12 @@ class EmailVerificationPolicyEndpoint(BaseAPIView):
             version = policy_version()
             target = "disable" if version else "enable"
             if action == "send":
-                if not version:
-                    _check_enrollment()
                 handle = issue_code(
                     {
                         "scope": "policy",
                         "email": request.user.email,
                         "proof": account_proof(request.user),
+                        "delivery": _enrollment_delivery_proof() if target == "enable" else None,
                         "version": version,
                         "target": target,
                     }
@@ -89,8 +102,8 @@ class EmailVerificationPolicyEndpoint(BaseAPIView):
                 Instance.objects.select_for_update().get()
                 if policy_version() != version:
                     raise VerificationError("Authentication settings changed. Refresh and try again.")
-                if action == "enable":
-                    _check_enrollment()
+                if action == "enable" and data.get("delivery") != _enrollment_delivery_proof():
+                    raise VerificationError("Email settings changed. Request a new setup code.")
                 InstanceConfiguration.objects.update_or_create(
                     key=POLICY_KEY, defaults={"value": "1" if action == "enable" else "0", "category": "AUTHENTICATION"}
                 )

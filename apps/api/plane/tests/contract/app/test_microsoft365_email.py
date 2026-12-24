@@ -552,6 +552,21 @@ def test_environment_smtp_and_graph_login_share_delivery_check(admin, sender, pr
     assert not provider[1]
 
 
+def test_setup_code_only_confirms_the_graph_sender_that_delivered_it(admin, sender, provider):
+    enable(admin, sender)
+    for key, value in (("ENABLE_EMAIL_PASSWORD", "1"), ("ENABLE_MAGIC_LINK_LOGIN", "0")):
+        InstanceConfiguration.objects.update_or_create(key=key, defaults={"category": "AUTHENTICATION", "value": value})
+    policy_url = BASE + "email-verification/"
+    assert admin.post(policy_url, {"action": "send"}, format="json").status_code == 200
+    (message,) = provider[1]
+    code = re.search(r"\b\d{6}\b", message.get_body().get_content()).group()
+    enable(admin, {**sender, "sender": "replacement@example.org"})
+    stale = admin.post(policy_url, {"action": "enable", "code": code}, format="json")
+    assert stale.status_code == 400
+    assert "Email settings changed" in stale.json()["error"]
+    assert not InstanceConfiguration.objects.filter(key="REQUIRE_EMAIL_CODE", value="1").exists()
+
+
 def test_two_step_sign_in_sends_the_code_through_graph(admin, sender, provider, client, create_user, user_data):
     enable(admin, sender)
     for key, value in (("ENABLE_EMAIL_PASSWORD", "1"), ("ENABLE_MAGIC_LINK_LOGIN", "0"), ("REQUIRE_EMAIL_CODE", "1")):
@@ -565,7 +580,8 @@ def test_two_step_sign_in_sends_the_code_through_graph(admin, sender, provider, 
     assert message["From"].addresses[0].addr_spec == sender["sender"]
     code = re.search(r"\b\d{6}\b", message.get_body().get_content()).group()
     assert code not in message["Subject"]
-    assert client.post(response.url, {"code": code}).status_code == 302
+    form_id = client.get(response.url).context["form_id"]
+    assert client.post(response.url, {"code": code, "form_id": form_id}).status_code == 302
     assert client.session[SESSION_KEY] == str(create_user.pk)
 
 
