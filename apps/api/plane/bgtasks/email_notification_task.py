@@ -10,15 +10,16 @@ from bs4 import BeautifulSoup
 
 # Third party imports
 from celery import shared_task
-from django.core.mail import EmailMultiAlternatives, get_connection
+from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 
 # Django imports
 from django.utils import timezone
 
 # Module imports
+from plane.authentication.utils.host import base_host
 from plane.db.models import EmailNotificationLog, Issue, User
-from plane.license.utils.instance_value import get_email_configuration
+from plane.license.utils.mail import email_connection, is_email_configured
 from plane.settings.redis import redis_instance
 from plane.utils.email import generate_plain_text_from_html
 from plane.utils.exception_logger import log_exception
@@ -45,8 +46,16 @@ def release_lock(lock_id):
 
 @shared_task
 def stack_email_notification():
+    # Do not let a delayed worker send disabled-period history after first enable.
+    if not is_email_configured():
+        return
+
     # get all email notifications
-    email_notifications = EmailNotificationLog.objects.filter(processed_at__isnull=True).order_by("receiver").values()
+    email_notifications = (
+        EmailNotificationLog.objects.filter(processed_at__isnull=True, sent_at__isnull=True)
+        .order_by("receiver")
+        .values()
+    )
 
     # Create the below format for each of the issues
     # {"issue_id" : { "actor_id1": [ { data }, { data } ], "actor_id2": [ { data }, { data } ] }}
@@ -62,14 +71,16 @@ def stack_email_notification():
         ]
         # create payload for all issues
         payload = {}
-        email_notification_ids = []
+        email_notification_ids = {}
         for receiver_notification in receiver_notifications:
             payload.setdefault(receiver_notification.get("entity_identifier"), {}).setdefault(
                 str(receiver_notification.get("triggered_by_id")), []
             ).append(receiver_notification.get("data"))
             # append processed notifications
             processed_notifications.append(receiver_notification.get("id"))
-            email_notification_ids.append(receiver_notification.get("id"))
+            email_notification_ids.setdefault(receiver_notification["entity_identifier"], []).append(
+                receiver_notification["id"]
+            )
 
         # Create emails for all the issues
         for issue_id, notification_data in payload.items():
@@ -77,7 +88,7 @@ def stack_email_notification():
                 issue_id=issue_id,
                 notification_data=notification_data,
                 receiver_id=receiver_id,
-                email_notification_ids=email_notification_ids,
+                email_notification_ids=email_notification_ids[issue_id],
             )
 
     # Update the email notification log
@@ -156,32 +167,35 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
     ids_str = "_".join(str(id) for id in sorted_ids)
     lock_id = f"send_email_notif_{issue_id}_{receiver_id}_{ids_str}"
 
-    # acquire the lock for sending emails
+    locked = False
     try:
-        if acquire_lock(lock_id=lock_id):
-            # get the redis instance
-            ri = redis_instance()
-            base_api = ri.get(str(issue_id)).decode() if ri.get(str(issue_id)) else None
+        locked = acquire_lock(lock_id=lock_id)
+        if locked:
+            receipts = EmailNotificationLog.objects.filter(
+                pk__in=email_notification_ids, receiver_id=receiver_id, entity_identifier=issue_id, sent_at__isnull=True
+            )
+            if not receipts.exists():
+                return
 
-            # Skip if base api is not present
+            # The activity's origin may have expired while this digest waited in the queue.
+            origin = redis_instance().get(str(issue_id))
+            base_api = (origin.decode() if origin else base_host(request=None, is_app=True) or "").rstrip("/")
             if not base_api:
                 return
 
+            # A member can lose access while the digest is waiting in the queue.
+            issue = Issue.objects.select_related("project__workspace").get(pk=issue_id)
+            receiver = User.objects.get(
+                pk=receiver_id,
+                is_active=True,
+                member_project__project_id=issue.project_id,
+                member_project__is_active=True,
+                member_project__deleted_at__isnull=True,
+                member_workspace__workspace_id=issue.workspace_id,
+                member_workspace__is_active=True,
+                member_workspace__deleted_at__isnull=True,
+            )
             data = create_payload(notification_data=notification_data)
-
-            # Get email configurations
-            (
-                EMAIL_HOST,
-                EMAIL_HOST_USER,
-                EMAIL_HOST_PASSWORD,
-                EMAIL_PORT,
-                EMAIL_USE_TLS,
-                EMAIL_USE_SSL,
-                EMAIL_FROM,
-            ) = get_email_configuration()
-
-            receiver = User.objects.get(pk=receiver_id)
-            issue = Issue.objects.get(pk=issue_id)
             template_data = []
             total_changes = 0
             comments = []
@@ -262,45 +276,24 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
             html_content = render_to_string("emails/notifications/issue-updates.html", context)
             text_content = generate_plain_text_from_html(html_content)
 
-            try:
-                connection = get_connection(
-                    host=EMAIL_HOST,
-                    port=int(EMAIL_PORT),
-                    username=EMAIL_HOST_USER,
-                    password=EMAIL_HOST_PASSWORD,
-                    use_tls=EMAIL_USE_TLS == "1",
-                    use_ssl=EMAIL_USE_SSL == "1",
-                )
-
-                msg = EmailMultiAlternatives(
-                    subject=subject,
-                    body=text_content,
-                    from_email=EMAIL_FROM,
-                    to=[receiver.email],
-                    connection=connection,
-                )
-                msg.attach_alternative(html_content, "text/html")
-                msg.send()
+            connection, sender = email_connection()
+            msg = EmailMultiAlternatives(
+                subject=subject,
+                body=text_content,
+                from_email=sender,
+                to=[receiver.email],
+                connection=connection,
+            )
+            msg.attach_alternative(html_content, "text/html")
+            if msg.send() == 1:
+                receipts.update(sent_at=timezone.now())
                 logging.getLogger("plane.worker").info("Email Sent Successfully")
-
-                # Update the logs
-                EmailNotificationLog.objects.filter(pk__in=email_notification_ids).update(sent_at=timezone.now())
-
-                # release the lock
-                release_lock(lock_id=lock_id)
-                return
-            except Exception as e:
-                log_exception(e)
-                # release the lock
-                release_lock(lock_id=lock_id)
-                return
         else:
             logging.getLogger("plane.worker").info("Duplicate email received skipping")
-            return
     except (Issue.DoesNotExist, User.DoesNotExist):
-        release_lock(lock_id=lock_id)
         return
     except Exception as e:
         log_exception(e)
-        release_lock(lock_id=lock_id)
-        return
+    finally:
+        if locked:
+            release_lock(lock_id=lock_id)

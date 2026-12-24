@@ -8,7 +8,7 @@ import { useEffect, useState, Fragment } from "react";
 import { Dialog, Transition } from "@headlessui/react";
 // plane imports
 import { Button } from "@plane/propel/button";
-import { InstanceService } from "@plane/services";
+import { mailError, mailService } from "./mail-service";
 // ui
 import { Input } from "@plane/ui";
 
@@ -22,8 +22,6 @@ enum ESendEmailSteps {
   SUCCESS = "SUCCESS",
   FAILED = "FAILED",
 }
-
-const instanceService = new InstanceService();
 
 export function SendTestEmailModal(props: Props) {
   const { isOpen, handleClose } = props;
@@ -52,18 +50,15 @@ export function SendTestEmailModal(props: Props) {
     e.preventDefault();
 
     setIsLoading(true);
-    await instanceService
-      .sendTestEmail(receiverEmail)
-      .then(() => {
-        setSendEmailStep(ESendEmailSteps.SUCCESS);
-      })
-      .catch((error) => {
-        setError(error?.error || "Failed to send email");
-        setSendEmailStep(ESendEmailSteps.FAILED);
-      })
-      .finally(() => {
-        setIsLoading(false);
-      });
+    try {
+      await mailService.sendTestEmail(receiverEmail);
+      setSendEmailStep(ESendEmailSteps.SUCCESS);
+    } catch (reason) {
+      setError(mailError(reason, "Failed to send email"));
+      setSendEmailStep(ESendEmailSteps.FAILED);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
@@ -96,7 +91,7 @@ export function SendTestEmailModal(props: Props) {
                   {sendEmailStep === ESendEmailSteps.SEND_EMAIL
                     ? "Send test email"
                     : sendEmailStep === ESendEmailSteps.SUCCESS
-                      ? "Email send"
+                      ? "Test email accepted"
                       : "Failed"}{" "}
                 </h3>
                 <div className="pt-6 pb-2">
@@ -108,25 +103,30 @@ export function SendTestEmailModal(props: Props) {
                       onChange={(e) => setReceiverEmail(e.target.value)}
                       placeholder="Receiver email"
                       className="w-full resize-none text-16"
-                      tabIndex={1}
                     />
                   )}
                   {sendEmailStep === ESendEmailSteps.SUCCESS && (
                     <div className="flex flex-col gap-y-4 text-13">
                       <p>
-                        We have sent the test email to {receiverEmail}. Please check your spam folder if you cannot find
-                        it.
+                        The provider accepted the test email for {receiverEmail}. Please check your spam folder if you
+                        cannot find it.
                       </p>
                       <p>If you still cannot find it, recheck your SMTP configuration and trigger a new test email.</p>
                     </div>
                   )}
                   {sendEmailStep === ESendEmailSteps.FAILED && <div className="text-13">{error}</div>}
                   <div className="mt-5 flex items-center justify-end gap-2">
-                    <Button variant="secondary" size="lg" onClick={handleClose} tabIndex={2}>
+                    <Button variant="secondary" size="lg" onClick={handleClose}>
                       {sendEmailStep === ESendEmailSteps.SEND_EMAIL ? "Cancel" : "Close"}
                     </Button>
                     {sendEmailStep === ESendEmailSteps.SEND_EMAIL && (
-                      <Button variant="primary" size="lg" loading={isLoading} onClick={handleSubmit} tabIndex={3}>
+                      <Button
+                        variant="primary"
+                        size="lg"
+                        loading={isLoading}
+                        disabled={!receiverEmail.trim() || isLoading}
+                        onClick={handleSubmit}
+                      >
                         {isLoading ? "Sending email" : "Send email"}
                       </Button>
                     )}

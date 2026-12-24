@@ -13,6 +13,9 @@ import type {
   IInstanceConfiguration,
   IInstanceInfo,
   TPage,
+  TActivationPreview,
+  TMicrosoftMailSettings,
+  TMicrosoftSender,
 } from "@plane/types";
 // api service
 import { APIService } from "../api.service";
@@ -113,8 +116,37 @@ export class InstanceService extends APIService {
       });
   }
 
+  async microsoftMail(): Promise<TMicrosoftMailSettings> {
+    return (await this.get("/api/instances/email/microsoft365/")).data;
+  }
+
+  async configureMicrosoftMail(
+    params: { action: "generate"; expires_on: string } | ({ action: "enable" } & TMicrosoftSender)
+  ): Promise<TMicrosoftMailSettings> {
+    return (await this.post("/api/instances/email/microsoft365/", params)).data;
+  }
+
+  async checkMicrosoftMail(
+    params: TMicrosoftSender & ({ action: "check" } | { action: "test"; receiver_email: string })
+  ): Promise<{ message: string }> {
+    return (await this.post("/api/instances/email/microsoft365/", params)).data;
+  }
+
+  async previewActivations(receipt: string): Promise<TActivationPreview> {
+    return (await this.post("/api/instances/email/activations/", { action: "preview", receipt })).data;
+  }
+
+  async sendActivation(params: {
+    receipt: string;
+    user_id: string;
+    confirm_email: string;
+    site: string;
+  }): Promise<void> {
+    await this.post("/api/instances/email/activations/", { action: "send", ...params });
+  }
+
   /**
-   * Sends a test email to the specified receiver to test SMTP configuration
+   * Sends a test email using the saved email provider
    * @param {string} receiverEmail Email address to send the test email to
    * @returns {Promise<void>} Promise resolving to void
    * @throws {Error} If the API request fails

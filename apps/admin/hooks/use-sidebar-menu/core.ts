@@ -22,7 +22,7 @@ export const coreSidebarMenuLinks: Record<TCoreSidebarMenuKey, TSidebarMenuItem>
   email: {
     Icon: Mail,
     name: "Email",
-    description: "Configure your SMTP controls.",
+    description: "Email providers and account activations.",
     href: `/email/`,
   },
   workspace: {

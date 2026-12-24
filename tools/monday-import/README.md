@@ -553,7 +553,8 @@ Use board IDs and project UUIDs, never the shared source title, to match the pro
    of withheld IDs does **not** grant them access. Rerun the preview before confirming.
    By default, only **new** accounts get password setup links. No file is written if
    there are no eligible recipients. Follow step 4 for private distribution and refresh.
-   The importer sends no email. Distribute links manually only after verification.
+   The importer sends no email. After verification, distribute links manually or use the
+   [instance admin's reviewed activation emails](../../docs/microsoft-365-email.md#optional-activation-emails).
 
    **Unclaimed pilot accounts:** adding project memberships invalidates the old receipt
    for future refreshes. To keep these users eligible, place the original signed file in

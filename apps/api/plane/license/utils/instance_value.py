@@ -17,8 +17,11 @@ from plane.license.utils.encryption import decrypt_data
 def get_configuration_value(keys):
     environment_list = []
     if settings.SKIP_ENV_VAR:
-        # Get the configurations
-        instance_configuration = InstanceConfiguration.objects.values("key", "value", "is_encrypted")
+        # Avoid loading encrypted credentials (including the Graph private key) for unrelated settings.
+        keys = tuple(keys)
+        instance_configuration = InstanceConfiguration.objects.filter(key__in=[key.get("key") for key in keys]).values(
+            "key", "value", "is_encrypted"
+        )
 
         for key in keys:
             for item in instance_configuration:
