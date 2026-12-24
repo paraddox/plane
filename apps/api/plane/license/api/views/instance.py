@@ -20,6 +20,7 @@ from plane.license.api.permissions import InstanceAdminPermission
 from plane.license.api.serializers import InstanceSerializer
 from plane.license.models import Instance
 from plane.license.utils.instance_value import get_configuration_value
+from plane.license.utils.mail import is_email_configured
 from plane.utils.cache import cache_response, invalidate_cache
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import cache_control
@@ -55,7 +56,6 @@ class InstanceEndpoint(BaseAPIView):
             GITHUB_APP_NAME,
             IS_GITLAB_ENABLED,
             IS_GITEA_ENABLED,
-            EMAIL_HOST,
             ENABLE_MAGIC_LINK_LOGIN,
             ENABLE_EMAIL_PASSWORD,
             SLACK_CLIENT_ID,
@@ -93,7 +93,6 @@ class InstanceEndpoint(BaseAPIView):
                     "key": "IS_GITEA_ENABLED",
                     "default": os.environ.get("IS_GITEA_ENABLED", "0"),
                 },
-                {"key": "EMAIL_HOST", "default": os.environ.get("EMAIL_HOST", "")},
                 {
                     "key": "ENABLE_MAGIC_LINK_LOGIN",
                     "default": os.environ.get("ENABLE_MAGIC_LINK_LOGIN", "1"),
@@ -156,8 +155,8 @@ class InstanceEndpoint(BaseAPIView):
         data["file_size_limit"] = settings.FILE_SIZE_LIMIT
         data["attachment_size_limit"] = settings.ATTACHMENT_SIZE_LIMIT
 
-        # is smtp configured
-        data["is_smtp_configured"] = bool(EMAIL_HOST)
+        # Existing clients use this capability flag for both email providers.
+        data["is_smtp_configured"] = is_email_configured()
 
         # Base URL
         data["admin_base_url"] = settings.ADMIN_BASE_URL

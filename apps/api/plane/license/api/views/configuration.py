@@ -12,21 +12,50 @@ from smtplib import (
 )
 
 # Django imports
-from django.core.mail import BadHeaderError, EmailMultiAlternatives, get_connection
-from django.db.models import Q, Case, When, Value
+from django.core.mail import BadHeaderError, EmailMultiAlternatives
+from django.db import transaction
+from django.db.models import Case, When, Value
+from django.conf import settings
+from django.utils import timezone
 
 # Third party imports
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.response import Response
 
 # Module imports
 from .base import BaseAPIView
+from plane.db.models import EmailNotificationLog
 from plane.license.api.permissions import InstanceAdminPermission
-from plane.license.models import InstanceConfiguration
+from plane.license.models import Instance, InstanceConfiguration
 from plane.license.api.serializers import InstanceConfigurationSerializer
 from plane.license.utils.encryption import encrypt_data
 from plane.utils.cache import cache_response, invalidate_cache
-from plane.license.utils.instance_value import get_email_configuration
+from plane.license.utils.mail import email_connection, is_email_configured
+from plane.license.utils.microsoft365 import ACTIVE, PRIVATE_KEYS, MailError
+
+
+def skip_disabled_backlog():
+    # Earlier versions recorded notifications even without a sender. Never replay those on first setup.
+    if not is_email_configured():
+        EmailNotificationLog.objects.filter(processed_at__isnull=True).update(processed_at=timezone.now())
+
+
+def clear_smtp():
+    InstanceConfiguration.objects.filter(
+        key__in=("EMAIL_HOST", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD", "ENABLE_SMTP", "EMAIL_PORT", "EMAIL_FROM")
+    ).update(value=Case(When(key="ENABLE_SMTP", then=Value("0")), default=Value("")))
+
+
+def send_test_email(connection, sender, receiver):
+    msg = EmailMultiAlternatives(
+        subject="Email Notification from Plane",
+        body="This is a sample email notification sent from Plane application.",
+        from_email=sender,
+        to=[receiver],
+        connection=connection,
+    )
+    if msg.send(fail_silently=False) != 1:
+        raise MailError("The provider did not accept the test message.")
 
 
 class InstanceConfigurationEndpoint(BaseAPIView):
@@ -34,13 +63,25 @@ class InstanceConfigurationEndpoint(BaseAPIView):
 
     @cache_response(60 * 60 * 2, user=False)
     def get(self, request):
-        instance_configurations = InstanceConfiguration.objects.all()
+        instance_configurations = InstanceConfiguration.objects.exclude(key__in=PRIVATE_KEYS)
         serializer = InstanceConfigurationSerializer(instance_configurations, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     @invalidate_cache(path="/api/instances/configurations/", user=False)
     @invalidate_cache(path="/api/instances/", user=False)
+    @transaction.atomic
     def patch(self, request):
+        if any(key in request.data for key in PRIVATE_KEYS):
+            return Response({"error": "Use the Microsoft 365 email settings."}, status=status.HTTP_400_BAD_REQUEST)
+        if request.data.get("ENABLE_SMTP") == "1" and settings.SKIP_ENV_VAR:
+            Instance.objects.select_for_update().first()
+            for field in ("EMAIL_HOST", "EMAIL_FROM"):
+                value = request.data.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    return Response({"error": "SMTP host and sender are required."}, status=status.HTTP_400_BAD_REQUEST)
+            serializers.IntegerField(min_value=1, max_value=65535).run_validation(request.data.get("EMAIL_PORT"))
+            skip_disabled_backlog()
+            InstanceConfiguration.objects.filter(key=ACTIVE).update(value="")
         configurations = InstanceConfiguration.objects.filter(key__in=request.data.keys())
 
         bulk_configurations = []
@@ -62,71 +103,25 @@ class InstanceConfigurationEndpoint(BaseAPIView):
 class DisableEmailFeatureEndpoint(BaseAPIView):
     permission_classes = [InstanceAdminPermission]
 
+    @invalidate_cache(path="/api/instances/configurations/", user=False)
     @invalidate_cache(path="/api/instances/", user=False)
+    @transaction.atomic
     def delete(self, request):
-        try:
-            InstanceConfiguration.objects.filter(
-                Q(
-                    key__in=[
-                        "EMAIL_HOST",
-                        "EMAIL_HOST_USER",
-                        "EMAIL_HOST_PASSWORD",
-                        "ENABLE_SMTP",
-                        "EMAIL_PORT",
-                        "EMAIL_FROM",
-                    ]
-                )
-            ).update(value=Case(When(key="ENABLE_SMTP", then=Value("0")), default=Value("")))
-            return Response(status=status.HTTP_200_OK)
-        except Exception:
-            return Response(
-                {"error": "Failed to disable email configuration"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        Instance.objects.select_for_update().first()
+        clear_smtp()
+        InstanceConfiguration.objects.filter(key__in=PRIVATE_KEYS).update(value="")
+        return Response(status=status.HTTP_200_OK)
 
 
 class EmailCredentialCheckEndpoint(BaseAPIView):
     def post(self, request):
-        receiver_email = request.data.get("receiver_email", False)
-        if not receiver_email:
-            return Response(
-                {"error": "Receiver email is required"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        (
-            EMAIL_HOST,
-            EMAIL_HOST_USER,
-            EMAIL_HOST_PASSWORD,
-            EMAIL_PORT,
-            EMAIL_USE_TLS,
-            EMAIL_USE_SSL,
-            EMAIL_FROM,
-        ) = get_email_configuration()
-
-        # Configure all the connections
-        connection = get_connection(
-            host=EMAIL_HOST,
-            port=int(EMAIL_PORT),
-            username=EMAIL_HOST_USER,
-            password=EMAIL_HOST_PASSWORD,
-            use_tls=EMAIL_USE_TLS == "1",
-            use_ssl=EMAIL_USE_SSL == "1",
-        )
-        # Prepare email details
-        subject = "Email Notification from Plane"
-        message = "This is a sample email notification sent from Plane application."
-        # Send the email
+        receiver_email = serializers.EmailField().run_validation(request.data.get("receiver_email"))
         try:
-            msg = EmailMultiAlternatives(
-                subject=subject,
-                body=message,
-                from_email=EMAIL_FROM,
-                to=[receiver_email],
-                connection=connection,
-            )
-            msg.send(fail_silently=False)
-            return Response({"message": "Email successfully sent."}, status=status.HTTP_200_OK)
+            connection, sender = email_connection()
+            send_test_email(connection, sender, receiver_email)
+            return Response({"message": "Test message accepted."})
+        except MailError as exc:
+            return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         except BadHeaderError:
             return Response({"error": "Invalid email header."}, status=status.HTTP_400_BAD_REQUEST)
         except SMTPAuthenticationError:

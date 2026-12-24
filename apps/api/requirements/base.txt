@@ -64,6 +64,8 @@ zxcvbn==4.4.28
 pytz==2024.1
 # jwt
 PyJWT==2.12.0
+# Microsoft 365 app-only authentication
+msal==1.40.0
 # OpenTelemetry
 opentelemetry-api==1.28.1
 opentelemetry-sdk==1.28.1

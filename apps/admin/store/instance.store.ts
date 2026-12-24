@@ -184,7 +184,7 @@ export class InstanceStore implements IInstanceStore {
       const response = await this.instanceService.updateConfigurations(data);
       runInAction(() => {
         this.instanceConfigurations = this.instanceConfigurations?.map((config) => {
-          const item = response.find((item) => item.key === config.key);
+          const item = response.find((entry) => entry.key === config.key);
           if (item) return item;
           return config;
         });
@@ -218,7 +218,10 @@ export class InstanceStore implements IInstanceStore {
       await this.instanceService.disableEmail();
     } catch (_error) {
       console.error("Error disabling the email");
-      this.instanceConfigurations = instanceConfigurations;
+      runInAction(() => {
+        this.instanceConfigurations = instanceConfigurations;
+      });
+      throw _error;
     }
   };
 }

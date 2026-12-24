@@ -9,6 +9,7 @@ from uuid import UUID
 
 
 # Module imports
+from plane.license.utils.mail import is_email_configured
 from plane.db.models import (
     IssueMention,
     IssueSubscriber,
@@ -667,7 +668,8 @@ def notifications(
             )
             # Bulk create notifications
             Notification.objects.bulk_create(bulk_notifications, batch_size=100)
-            EmailNotificationLog.objects.bulk_create(bulk_email_logs, batch_size=100, ignore_conflicts=True)
+            if bulk_email_logs and is_email_configured():
+                EmailNotificationLog.objects.bulk_create(bulk_email_logs, batch_size=100, ignore_conflicts=True)
         return
     except Exception as e:
         print(e)

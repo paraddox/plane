@@ -4,6 +4,8 @@
 
 from django.urls import path
 
+from plane.license.api.views.activation import ActivationEmailEndpoint
+from plane.license.api.views.microsoft365 import Microsoft365Endpoint
 from plane.license.api.views import (
     EmailCredentialCheckEndpoint,
     InstanceAdminEndpoint,
@@ -22,6 +24,8 @@ from plane.license.api.views import (
 
 urlpatterns = [
     path("", InstanceEndpoint.as_view(), name="instance"),
+    path("email/activations/", ActivationEmailEndpoint.as_view(), name="instance-activation-emails"),
+    path("email/microsoft365/", Microsoft365Endpoint.as_view(), name="instance-microsoft365"),
     path("admins/", InstanceAdminEndpoint.as_view(), name="instance-admins"),
     path("admins/me/", InstanceAdminUserMeEndpoint.as_view(), name="instance-admins"),
     path(

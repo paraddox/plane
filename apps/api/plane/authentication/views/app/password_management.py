@@ -3,7 +3,6 @@
 # See the LICENSE file for details.
 
 # Python imports
-import os
 from urllib.parse import urlencode, urljoin
 
 # Third party imports
@@ -26,7 +25,7 @@ from django.views import View
 from plane.bgtasks.forgot_password_task import forgot_password
 from plane.license.models import Instance
 from plane.db.models import User
-from plane.license.utils.instance_value import get_configuration_value
+from plane.license.utils.mail import is_email_configured
 from plane.authentication.utils.host import base_host
 from plane.authentication.adapter.error import (
     AuthenticationException,
@@ -59,9 +58,7 @@ class ForgotPasswordEndpoint(APIView):
             )
             return Response(exc.get_error_dict(), status=status.HTTP_400_BAD_REQUEST)
 
-        (EMAIL_HOST,) = get_configuration_value([{"key": "EMAIL_HOST", "default": os.environ.get("EMAIL_HOST")}])
-
-        if not (EMAIL_HOST):
+        if not is_email_configured():
             exc = AuthenticationException(
                 error_message="SMTP_NOT_CONFIGURED",
                 error_code=AUTHENTICATION_ERROR_CODES["SMTP_NOT_CONFIGURED"],

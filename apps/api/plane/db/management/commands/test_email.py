@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
-from django.core.mail import EmailMultiAlternatives, get_connection
+from django.core.mail import EmailMultiAlternatives
 from django.core.management import BaseCommand, CommandError
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
 
 # Module imports
-from plane.license.utils.instance_value import get_email_configuration
+from plane.license.utils.mail import email_connection
 
 
 class Command(BaseCommand):
-    """Django command to pause execution until db is available"""
+    """Send a test message using the configured email provider."""
 
     def add_arguments(self, parser):
         # Positional argument
@@ -24,25 +24,6 @@ class Command(BaseCommand):
         if not receiver_email:
             raise CommandError("Receiver email is required")
 
-        (
-            EMAIL_HOST,
-            EMAIL_HOST_USER,
-            EMAIL_HOST_PASSWORD,
-            EMAIL_PORT,
-            EMAIL_USE_TLS,
-            EMAIL_USE_SSL,
-            EMAIL_FROM,
-        ) = get_email_configuration()
-
-        connection = get_connection(
-            host=EMAIL_HOST,
-            port=int(EMAIL_PORT),
-            username=EMAIL_HOST_USER,
-            password=EMAIL_HOST_PASSWORD,
-            use_tls=EMAIL_USE_TLS == "1",
-            use_ssl=EMAIL_USE_SSL == "1",
-            timeout=30,
-        )
         # Prepare email details
         subject = "Test email from Plane"
 
@@ -53,15 +34,18 @@ class Command(BaseCommand):
 
         # Send the email
         try:
+            connection, sender = email_connection(timeout=30)
             msg = EmailMultiAlternatives(
                 subject=subject,
                 body=text_content,
-                from_email=EMAIL_FROM,
+                from_email=sender,
                 to=[receiver_email],
                 connection=connection,
             )
             msg.attach_alternative(html_content, "text/html")
-            msg.send()
-            self.stdout.write(self.style.SUCCESS("Email successfully sent"))
-        except Exception as e:
-            self.stdout.write(self.style.ERROR(f"Error: Email could not be delivered due to {e}"))
+            accepted = msg.send()
+        except Exception as exc:
+            raise CommandError(f"Could not send the test email: {exc}") from exc
+        if accepted != 1:
+            raise CommandError("The provider did not accept the test message.")
+        self.stdout.write(self.style.SUCCESS("Test email accepted by provider"))

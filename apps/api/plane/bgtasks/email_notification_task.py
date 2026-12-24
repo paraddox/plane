@@ -10,7 +10,7 @@ from bs4 import BeautifulSoup
 
 # Third party imports
 from celery import shared_task
-from django.core.mail import EmailMultiAlternatives, get_connection
+from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 
 # Django imports
@@ -18,7 +18,7 @@ from django.utils import timezone
 
 # Module imports
 from plane.db.models import EmailNotificationLog, Issue, User
-from plane.license.utils.instance_value import get_email_configuration
+from plane.license.utils.mail import email_connection
 from plane.settings.redis import redis_instance
 from plane.utils.email import generate_plain_text_from_html
 from plane.utils.exception_logger import log_exception
@@ -62,14 +62,16 @@ def stack_email_notification():
         ]
         # create payload for all issues
         payload = {}
-        email_notification_ids = []
+        email_notification_ids = {}
         for receiver_notification in receiver_notifications:
             payload.setdefault(receiver_notification.get("entity_identifier"), {}).setdefault(
                 str(receiver_notification.get("triggered_by_id")), []
             ).append(receiver_notification.get("data"))
             # append processed notifications
             processed_notifications.append(receiver_notification.get("id"))
-            email_notification_ids.append(receiver_notification.get("id"))
+            email_notification_ids.setdefault(receiver_notification["entity_identifier"], []).append(
+                receiver_notification["id"]
+            )
 
         # Create emails for all the issues
         for issue_id, notification_data in payload.items():
@@ -77,7 +79,7 @@ def stack_email_notification():
                 issue_id=issue_id,
                 notification_data=notification_data,
                 receiver_id=receiver_id,
-                email_notification_ids=email_notification_ids,
+                email_notification_ids=email_notification_ids[issue_id],
             )
 
     # Update the email notification log
@@ -165,21 +167,12 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
 
             # Skip if base api is not present
             if not base_api:
+                release_lock(lock_id=lock_id)
                 return
 
             data = create_payload(notification_data=notification_data)
 
             # Get email configurations
-            (
-                EMAIL_HOST,
-                EMAIL_HOST_USER,
-                EMAIL_HOST_PASSWORD,
-                EMAIL_PORT,
-                EMAIL_USE_TLS,
-                EMAIL_USE_SSL,
-                EMAIL_FROM,
-            ) = get_email_configuration()
-
             receiver = User.objects.get(pk=receiver_id)
             issue = Issue.objects.get(pk=issue_id)
             template_data = []
@@ -263,19 +256,12 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
             text_content = generate_plain_text_from_html(html_content)
 
             try:
-                connection = get_connection(
-                    host=EMAIL_HOST,
-                    port=int(EMAIL_PORT),
-                    username=EMAIL_HOST_USER,
-                    password=EMAIL_HOST_PASSWORD,
-                    use_tls=EMAIL_USE_TLS == "1",
-                    use_ssl=EMAIL_USE_SSL == "1",
-                )
+                connection, sender = email_connection()
 
                 msg = EmailMultiAlternatives(
                     subject=subject,
                     body=text_content,
-                    from_email=EMAIL_FROM,
+                    from_email=sender,
                     to=[receiver.email],
                     connection=connection,
                 )

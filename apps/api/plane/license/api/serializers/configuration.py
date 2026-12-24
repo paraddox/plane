@@ -5,6 +5,7 @@
 from .base import BaseSerializer
 from plane.license.models import InstanceConfiguration
 from plane.license.utils.encryption import decrypt_data
+from plane.license.utils.microsoft365 import PRIVATE_KEYS
 
 
 class InstanceConfigurationSerializer(BaseSerializer):
@@ -15,7 +16,9 @@ class InstanceConfigurationSerializer(BaseSerializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         # Decrypt secrets value
-        if instance.is_encrypted and instance.value is not None:
+        if instance.key in PRIVATE_KEYS:
+            data["value"] = None
+        elif instance.is_encrypted and instance.value is not None:
             data["value"] = decrypt_data(instance.value)
 
         return data

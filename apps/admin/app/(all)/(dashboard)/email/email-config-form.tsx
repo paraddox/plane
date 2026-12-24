@@ -22,6 +22,9 @@ import { SendTestEmailModal } from "./test-email-modal";
 
 type IInstanceEmailForm = {
   config: IFormattedInstanceConfiguration;
+  onSaved: () => Promise<void>;
+  canSave: boolean;
+  onBusy: (busy: boolean) => void;
 };
 
 type EmailFormValues = Record<TInstanceEmailConfigurationKeys, string>;
@@ -35,7 +38,7 @@ const EMAIL_SECURITY_OPTIONS: { [key in TEmailSecurityKeys]: string } = {
 };
 
 export function InstanceEmailForm(props: IInstanceEmailForm) {
-  const { config } = props;
+  const { config, onSaved, canSave, onBusy } = props;
   // states
   const [isSendTestEmailModalOpen, setIsSendTestEmailModalOpen] = useState(false);
   // store hooks
@@ -43,6 +46,7 @@ export function InstanceEmailForm(props: IInstanceEmailForm) {
   // form data
   const {
     handleSubmit,
+    reset,
     watch,
     setValue,
     control,
@@ -108,17 +112,20 @@ export function InstanceEmailForm(props: IInstanceEmailForm) {
   ];
 
   const onSubmit = async (formData: EmailFormValues) => {
+    if (!canSave) return;
+    onBusy(true);
     const payload: Partial<EmailFormValues> = { ...formData, ENABLE_SMTP: "1" };
 
-    await updateInstanceConfigurations(payload)
-      .then(() =>
-        setToast({
-          type: TOAST_TYPE.SUCCESS,
-          title: "Success",
-          message: "Email Settings updated successfully",
-        })
-      )
-      .catch((err) => console.error(err));
+    try {
+      await updateInstanceConfigurations(payload);
+      reset(payload);
+      await onSaved();
+      setToast({ type: TOAST_TYPE.SUCCESS, title: "SMTP settings saved" });
+    } catch {
+      setToast({ type: TOAST_TYPE.ERROR, title: "Could not save SMTP settings" });
+    } finally {
+      onBusy(false);
+    }
   };
 
   const useTLSValue = watch("EMAIL_USE_TLS");
@@ -131,16 +138,16 @@ export function InstanceEmailForm(props: IInstanceEmailForm) {
 
   const handleEmailSecurityChange = (key: TEmailSecurityKeys) => {
     if (key === "EMAIL_USE_SSL") {
-      setValue("EMAIL_USE_TLS", "0");
-      setValue("EMAIL_USE_SSL", "1");
+      setValue("EMAIL_USE_TLS", "0", { shouldDirty: true });
+      setValue("EMAIL_USE_SSL", "1", { shouldDirty: true });
     }
     if (key === "EMAIL_USE_TLS") {
-      setValue("EMAIL_USE_TLS", "1");
-      setValue("EMAIL_USE_SSL", "0");
+      setValue("EMAIL_USE_TLS", "1", { shouldDirty: true });
+      setValue("EMAIL_USE_SSL", "0", { shouldDirty: true });
     }
     if (key === "NONE") {
-      setValue("EMAIL_USE_TLS", "0");
-      setValue("EMAIL_USE_SSL", "0");
+      setValue("EMAIL_USE_TLS", "0", { shouldDirty: true });
+      setValue("EMAIL_USE_SSL", "0", { shouldDirty: true });
     }
   };
 
@@ -207,13 +214,13 @@ export function InstanceEmailForm(props: IInstanceEmailForm) {
           </div>
         </div>
       </div>
-      <div className="flex max-w-4xl items-center gap-4 py-1">
+      <div className="flex max-w-4xl flex-wrap items-center gap-4 py-1">
         <Button
           variant="primary"
           size="lg"
           onClick={handleSubmit(onSubmit)}
           loading={isSubmitting}
-          disabled={!isValid || !isDirty}
+          disabled={!isValid || !isDirty || !canSave}
         >
           {isSubmitting ? "Saving" : "Save changes"}
         </Button>
@@ -222,7 +229,7 @@ export function InstanceEmailForm(props: IInstanceEmailForm) {
           size="lg"
           onClick={() => setIsSendTestEmailModalOpen(true)}
           loading={isSubmitting}
-          disabled={!isValid}
+          disabled={!isValid || isDirty || config.ENABLE_SMTP !== "1"}
         >
           Send test email
         </Button>

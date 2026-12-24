@@ -24,6 +24,7 @@ from plane.authentication.adapter.error import (
 )
 from plane.authentication.rate_limit import AuthenticationThrottle
 from plane.license.utils.instance_value import get_configuration_value
+from plane.license.utils.mail import is_email_configured
 
 
 class EmailCheckEndpoint(APIView):
@@ -41,9 +42,8 @@ class EmailCheckEndpoint(APIView):
             )
             return Response(exc.get_error_dict(), status=status.HTTP_400_BAD_REQUEST)
 
-        (EMAIL_HOST, ENABLE_MAGIC_LINK_LOGIN) = get_configuration_value(
+        (ENABLE_MAGIC_LINK_LOGIN,) = get_configuration_value(
             [
-                {"key": "EMAIL_HOST", "default": os.environ.get("EMAIL_HOST", "")},
                 {
                     "key": "ENABLE_MAGIC_LINK_LOGIN",
                     "default": os.environ.get("ENABLE_MAGIC_LINK_LOGIN", "1"),
@@ -51,7 +51,7 @@ class EmailCheckEndpoint(APIView):
             ]
         )
 
-        smtp_configured = bool(EMAIL_HOST)
+        mail_configured = is_email_configured()
         is_magic_login_enabled = ENABLE_MAGIC_LINK_LOGIN == "1"
 
         email = request.data.get("email", False)
@@ -87,7 +87,7 @@ class EmailCheckEndpoint(APIView):
                     "existing": True,
                     "status": (
                         "MAGIC_CODE"
-                        if existing_user.is_password_autoset and smtp_configured and is_magic_login_enabled
+                        if existing_user.is_password_autoset and mail_configured and is_magic_login_enabled
                         else "CREDENTIAL"
                     ),
                 },
@@ -97,7 +97,7 @@ class EmailCheckEndpoint(APIView):
         return Response(
             {
                 "existing": False,
-                "status": ("MAGIC_CODE" if smtp_configured and is_magic_login_enabled else "CREDENTIAL"),
+                "status": ("MAGIC_CODE" if mail_configured and is_magic_login_enabled else "CREDENTIAL"),
             },
             status=status.HTTP_200_OK,
         )
