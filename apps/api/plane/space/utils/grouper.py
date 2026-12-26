@@ -6,12 +6,13 @@
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.fields import ArrayField
 from django.db.models import Q, UUIDField, Value, F, Case, When, JSONField, CharField
-from django.db.models.functions import Coalesce, JSONObject, Concat
+from django.db.models.functions import Coalesce, JSONObject
 from django.db.models import QuerySet
 
 from typing import List, Optional, Dict, Any, Union
 
 # Module imports
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     Cycle,
     Issue,
@@ -123,11 +124,7 @@ def issue_on_results(
                             avatar_url=Case(
                                 When(
                                     votes__actor__avatar_asset__isnull=False,
-                                    then=Concat(
-                                        Value("/api/assets/v2/static/"),
-                                        F("votes__actor__avatar_asset"),
-                                        Value("/"),
-                                    ),
+                                    then=static_asset_url("votes__actor__avatar_asset"),
                                 ),
                                 default=F("votes__actor__avatar"),
                                 output_field=CharField(),
@@ -157,11 +154,7 @@ def issue_on_results(
                             avatar_url=Case(
                                 When(
                                     issue_reactions__actor__avatar_asset__isnull=False,
-                                    then=Concat(
-                                        Value("/api/assets/v2/static/"),
-                                        F("issue_reactions__actor__avatar_asset"),
-                                        Value("/"),
-                                    ),
+                                    then=static_asset_url("issue_reactions__actor__avatar_asset"),
                                 ),
                                 default=F("issue_reactions__actor__avatar"),
                                 output_field=CharField(),

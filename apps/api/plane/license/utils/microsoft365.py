@@ -31,6 +31,13 @@ class MailError(Exception):
     """A message safe to display to the administrator (never raw OAuth or Graph responses)."""
 
 
+class MailThrottled(MailError):
+    def __init__(self, retry_after):
+        super().__init__("Microsoft Graph is throttling mail. Try again later.")
+        # A missing or malformed delay leaves the retry schedule to the caller.
+        self.retry_after = int(retry_after) if retry_after and retry_after.isdecimal() else None
+
+
 def create_certificate(expires_on):
     if not os.getenv("SECRET_KEY"):
         raise MailError("Set a stable SECRET_KEY on the API and workers before generating a certificate.")
@@ -144,7 +151,7 @@ class GraphEmailBackend(BaseEmailBackend):
             if response.status_code == 404:
                 raise MailError("Microsoft Graph could not find the sender mailbox. Use its user principal name.")
             if response.status_code == 429:
-                raise MailError("Microsoft Graph is throttling mail. Try again later.")
+                raise MailThrottled(response.headers.get("Retry-After"))
             if response.status_code != 202:
                 raise MailError(f"Microsoft Graph did not accept the email (HTTP {response.status_code}).")
             sent += 1

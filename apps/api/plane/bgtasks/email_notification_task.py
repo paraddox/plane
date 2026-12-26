@@ -20,6 +20,7 @@ from django.utils import timezone
 from plane.authentication.utils.host import base_host
 from plane.db.models import EmailNotificationLog, Issue, User
 from plane.license.utils.mail import email_connection, is_email_configured
+from plane.license.utils.microsoft365 import MailThrottled
 from plane.settings.redis import redis_instance
 from plane.utils.email import generate_plain_text_from_html
 from plane.utils.exception_logger import log_exception
@@ -160,8 +161,8 @@ def process_html_content(content):
     return processed_content_list
 
 
-@shared_task
-def send_email_notification(issue_id, notification_data, receiver_id, email_notification_ids):
+@shared_task(bind=True)
+def send_email_notification(self, issue_id, notification_data, receiver_id, email_notification_ids):
     # Convert UUIDs to a sorted, concatenated string
     sorted_ids = sorted(email_notification_ids)
     ids_str = "_".join(str(id) for id in sorted_ids)
@@ -195,6 +196,14 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
                 member_workspace__is_active=True,
                 member_workspace__deleted_at__isnull=True,
             )
+            # Imported memberships are active before the recipient claims the account.
+            if not (
+                receiver.has_usable_password()
+                or receiver.is_email_verified
+                or receiver.last_login
+                or receiver.last_login_time
+            ):
+                return
             data = create_payload(notification_data=notification_data)
             template_data = []
             total_changes = 0
@@ -292,6 +301,9 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
             logging.getLogger("plane.worker").info("Duplicate email received skipping")
     except (Issue.DoesNotExist, User.DoesNotExist):
         return
+    except MailThrottled as exc:
+        # Graph explicitly rejected this request. A transport timeout is ambiguous and must not be replayed.
+        raise self.retry(exc=exc, countdown=exc.retry_after)
     except Exception as e:
         log_exception(e)
     finally:

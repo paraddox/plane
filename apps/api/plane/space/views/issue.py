@@ -26,7 +26,6 @@ from django.db.models import (
     CharField,
     Subquery,
 )
-from django.db.models.functions import Concat
 
 # Third Party imports
 from rest_framework.response import Response
@@ -53,6 +52,7 @@ from plane.app.serializers import (
     IssueReactionSerializer,
     IssueVoteSerializer,
 )
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     Issue,
     IssueComment,
@@ -665,11 +665,7 @@ class IssueRetrievePublicEndpoint(BaseAPIView):
                                     avatar_url=Case(
                                         When(
                                             votes__actor__avatar_asset__isnull=False,
-                                            then=Concat(
-                                                Value("/api/assets/v2/static/"),
-                                                F("votes__actor__avatar_asset"),
-                                                Value("/"),
-                                            ),
+                                            then=static_asset_url("votes__actor__avatar_asset"),
                                         ),
                                         When(
                                             votes__actor__avatar_asset__isnull=True,
@@ -711,11 +707,7 @@ class IssueRetrievePublicEndpoint(BaseAPIView):
                                     avatar_url=Case(
                                         When(
                                             votes__actor__avatar_asset__isnull=False,
-                                            then=Concat(
-                                                Value("/api/assets/v2/static/"),
-                                                F("votes__actor__avatar_asset"),
-                                                Value("/"),
-                                            ),
+                                            then=static_asset_url("votes__actor__avatar_asset"),
                                         ),
                                         When(
                                             votes__actor__avatar_asset__isnull=True,

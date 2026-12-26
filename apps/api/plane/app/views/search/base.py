@@ -19,7 +19,7 @@ from django.db.models import (
 )
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.fields import ArrayField
-from django.db.models.functions import Coalesce, Concat
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 # Third party imports
@@ -28,6 +28,7 @@ from rest_framework.response import Response
 
 # Module imports
 from plane.app.views.base import BaseAPIView
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     Workspace,
     Project,
@@ -337,11 +338,7 @@ class SearchEndpoint(BaseAPIView):
                             member__avatar_url=Case(
                                 When(
                                     member__avatar_asset__isnull=False,
-                                    then=Concat(
-                                        Value("/api/assets/v2/static/"),
-                                        "member__avatar_asset",
-                                        Value("/"),
-                                    ),
+                                    then=static_asset_url("member__avatar_asset"),
                                 ),
                                 When(
                                     member__avatar_asset__isnull=True,
@@ -548,11 +545,7 @@ class SearchEndpoint(BaseAPIView):
                             member__avatar_url=Case(
                                 When(
                                     member__avatar_asset__isnull=False,
-                                    then=Concat(
-                                        Value("/api/assets/v2/static/"),
-                                        "member__avatar_asset",
-                                        Value("/"),
-                                    ),
+                                    then=static_asset_url("member__avatar_asset"),
                                 ),
                                 When(
                                     member__avatar_asset__isnull=True,

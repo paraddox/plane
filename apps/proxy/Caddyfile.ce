@@ -10,6 +10,13 @@
 }
 
 (plane_proxy) {
+	# The TLS terminator forwards both protocols to this HTTP listener.
+	@plain_http {
+		header X-Forwarded-Proto http
+		expression `"{$PLANE_PUBLIC_URL:}".startsWith("https://")`
+	}
+	redir @plain_http {$PLANE_PUBLIC_URL:}{uri} 308
+
 	@uploads {
 		method POST
 		path /{$BUCKET_NAME} /{$BUCKET_NAME}/*

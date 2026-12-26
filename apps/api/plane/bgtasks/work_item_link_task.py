@@ -38,12 +38,12 @@ def validate_url_ip(url: str) -> None:
     parsed = urlparse(url)
     hostname = parsed.hostname
 
-    if not hostname:
-        raise ValueError("Invalid URL: No hostname found")
-
     # Only allow HTTP and HTTPS to prevent file://, gopher://, etc.
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Invalid URL scheme. Only HTTP and HTTPS are allowed")
+
+    if not hostname:
+        raise ValueError("Invalid URL: No hostname found")
 
     # Resolve hostname to IP addresses — this catches domain names that
     # point to internal IPs (e.g. attacker.com -> 169.254.169.254)
@@ -91,9 +91,7 @@ def safe_get(
     validate_url_ip(url)
 
     current_url = url
-    response = requests.get(
-        current_url, headers=headers, timeout=timeout, allow_redirects=False
-    )
+    response = requests.get(current_url, headers=headers, timeout=timeout, allow_redirects=False)
 
     redirect_count = 0
     while response.is_redirect:
@@ -105,9 +103,7 @@ def safe_get(
         current_url = urljoin(current_url, redirect_url)
         validate_url_ip(current_url)
         redirect_count += 1
-        response = requests.get(
-            current_url, headers=headers, timeout=timeout, allow_redirects=False
-        )
+        response = requests.get(current_url, headers=headers, timeout=timeout, allow_redirects=False)
 
     return response, current_url
 

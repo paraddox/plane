@@ -25,7 +25,9 @@ class TestWorkspaceAPI:
 
     @pytest.mark.django_db
     @patch("plane.bgtasks.workspace_seed_task.workspace_seed.delay")
-    def test_create_workspace_valid_data(self, mock_workspace_seed, session_client, create_user):
+    def test_create_workspace_valid_data(
+        self, mock_workspace_seed, session_client, create_user, django_capture_on_commit_callbacks
+    ):
         """Test creating a workspace with valid data"""
         url = reverse("workspace")
         user = create_user  # Use the create_user fixture directly as it returns a user object
@@ -37,8 +39,9 @@ class TestWorkspaceAPI:
             "company_name": "Plane Inc.",
         }
 
-        # Make the request
-        response = session_client.post(url, workspace_data, format="json")
+        with django_capture_on_commit_callbacks(execute=True):
+            response = session_client.post(url, workspace_data, format="json")
+            mock_workspace_seed.assert_not_called()
 
         # Check response status
         assert response.status_code == status.HTTP_201_CREATED

@@ -6,7 +6,6 @@
 from django.db.models import Count, F, Sum, Q
 from django.db.models.functions import ExtractMonth
 from django.utils import timezone
-from django.db.models.functions import Concat
 from django.db.models import Case, When, Value, OuterRef, Func
 from django.db import models
 
@@ -19,6 +18,7 @@ from plane.app.permissions import WorkSpaceAdminPermission
 from plane.app.serializers import AnalyticViewSerializer
 from plane.app.views.base import BaseAPIView, BaseViewSet
 from plane.bgtasks.analytic_plot_export import analytic_export_task
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     AnalyticView,
     Issue,
@@ -103,11 +103,7 @@ class AnalyticsEndpoint(BaseAPIView):
                         # If `avatar_asset` exists, use it to generate the asset URL
                         When(
                             assignees__avatar_asset__isnull=False,
-                            then=Concat(
-                                Value("/api/assets/v2/static/"),
-                                "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                                Value("/"),
-                            ),
+                            then=static_asset_url("assignees__avatar_asset"),
                         ),
                         # If `avatar_asset` is None, fall back to using `avatar` field directly
                         When(
@@ -297,11 +293,7 @@ class DefaultAnalyticsEndpoint(BaseAPIView):
                     # If `avatar_asset` exists, use it to generate the asset URL
                     When(
                         created_by__avatar_asset__isnull=False,
-                        then=Concat(
-                            Value("/api/assets/v2/static/"),
-                            "created_by__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                            Value("/"),
-                        ),
+                        then=static_asset_url("created_by__avatar_asset"),
                     ),
                     # If `avatar_asset` is None, fall back to using `avatar` field directly
                     When(created_by__avatar_asset__isnull=True, then="created_by__avatar"),
@@ -328,11 +320,7 @@ class DefaultAnalyticsEndpoint(BaseAPIView):
                     # If `avatar_asset` exists, use it to generate the asset URL
                     When(
                         assignees__avatar_asset__isnull=False,
-                        then=Concat(
-                            Value("/api/assets/v2/static/"),
-                            "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                            Value("/"),
-                        ),
+                        then=static_asset_url("assignees__avatar_asset"),
                     ),
                     # If `avatar_asset` is None, fall back to using `avatar` field directly
                     When(assignees__avatar_asset__isnull=True, then="assignees__avatar"),
@@ -353,11 +341,7 @@ class DefaultAnalyticsEndpoint(BaseAPIView):
                     # If `avatar_asset` exists, use it to generate the asset URL
                     When(
                         assignees__avatar_asset__isnull=False,
-                        then=Concat(
-                            Value("/api/assets/v2/static/"),
-                            "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                            Value("/"),
-                        ),
+                        then=static_asset_url("assignees__avatar_asset"),
                     ),
                     # If `avatar_asset` is None, fall back to using `avatar` field directly
                     When(assignees__avatar_asset__isnull=True, then="assignees__avatar"),

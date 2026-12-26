@@ -8,7 +8,7 @@ from django.core.management import BaseCommand
 
 
 class Command(BaseCommand):
-    help = "Clear Cache before starting the server to remove stale values"
+    help = "Clear cached API responses on startup, or delete one named cache key"
 
     def add_arguments(self, parser):
         # Positional argument
@@ -21,8 +21,9 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS(f"Cache Cleared for key: {options['key']}"))
                 return
 
-            cache.clear()
-            self.stdout.write(self.style.SUCCESS("Cache Cleared"))
+            # Auth challenges and activation cooldowns share this Redis database.
+            cache.delete_pattern("/api/*")
+            self.stdout.write(self.style.SUCCESS("Cached API responses cleared"))
             return
         except Exception:
             # Another ClientError occurred

@@ -317,7 +317,9 @@ plane_import verify
 ```
 
 The load uses Plane's model save paths for sequence numbers, manual task contracts and
-comment descriptions. It avoids per-write HTTP activity fanout. Items inherit the project's
+comment descriptions. Mapped creators and assignees subscribe to future updates once per
+item. An unmapped author does not subscribe the attribution operator. Importing history
+does not enqueue activity notifications or email. Items inherit the project's
 manual default, so a deliberate later mode switch can include them. One transaction covers
 the board. The tool checks stored file bytes and record relationships before committing.
 A repeat against a populated project is refused. `verify` independently reads back records

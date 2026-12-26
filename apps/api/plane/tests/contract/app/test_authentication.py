@@ -21,8 +21,11 @@ from plane.license.models import Instance
 
 
 @pytest.fixture
-def setup_instance(db):
+def setup_instance(db, monkeypatch):
     """Create and configure an instance for authentication tests"""
+    # Magic login requires delivery to be configured even with the in-memory backend.
+    monkeypatch.setenv("EMAIL_HOST", "smtp.example.org")
+    monkeypatch.setenv("ENABLE_MAGIC_LINK_LOGIN", "1")
     instance_id = uuid.uuid4() if not Instance.objects.exists() else Instance.objects.first().id
 
     # Create or update instance with all required fields

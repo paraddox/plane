@@ -19,12 +19,14 @@ from django.utils.http import urlsafe_base64_decode
 from migrate import execute, parser
 from plane.db.models import (
     AttachmentReference,
+    EmailNotificationLog,
     FileAsset,
     Issue,
     IssueAssignee,
     IssueComment,
     IssueLabel,
     IssueRelation,
+    IssueSubscriber,
     IssueType,
     Label,
     Module,
@@ -182,6 +184,11 @@ class PlaneImportTests(TransactionTestCase):
         self.assertEqual(WorkItemContract.objects.filter(status="manual").count(), 2)
         self.assertFalse(CoordinationEvent.objects.exists())
         self.assertFalse(Notification.objects.exists())
+        self.assertFalse(EmailNotificationLog.objects.exists() or mail.outbox)
+        self.assertCountEqual(
+            IssueSubscriber.objects.values_list("issue__external_id", "subscriber__email"),
+            [("100", "owner@example.org"), ("100", "writer@example.org"), ("101", "owner@example.org")],
+        )
         self.assertEqual(Issue.objects.get(external_id="101").parent.external_id, "100")
         self.assertEqual(Issue.objects.get(external_id="100").completed_at.year, 2024)
         reply = IssueComment.objects.get(external_id="402")
@@ -198,6 +205,18 @@ class PlaneImportTests(TransactionTestCase):
         self.assertEqual(Issue.objects.count(), 2)
         self.storage.objects[FileAsset.objects.get().asset.name] = b"broken"
         with self.assertRaisesRegex(ImportProblem, "different contents"):
+            self.invoke("verify")
+
+    def test_only_mapped_owners_follow_future_activity_and_verify_detects_missing_subscriptions(self):
+        parent, child = self.plan["rows"]
+        parent["author"] = "writer@example.org"  # also assigned
+        child["author"] = None  # operator records the import, not the actual author
+        self.invoke("apply", "--confirm", self.invoke("check")["confirm"])
+        subscription = IssueSubscriber.objects.get()
+        self.assertEqual(subscription.subscriber.email, "writer@example.org")
+        self.assertEqual(subscription.issue.external_id, "100")
+        subscription.delete()
+        with self.assertRaisesRegex(ImportProblem, "Subscription mismatch"):
             self.invoke("verify")
 
     def test_change_not_needed_requires_cancelled_group_and_has_no_completion_date(self):

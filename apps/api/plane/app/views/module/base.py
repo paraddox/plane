@@ -26,7 +26,7 @@ from django.db.models import (
     When,
 )
 from django.db import models, transaction
-from django.db.models.functions import Coalesce, Cast, Concat
+from django.db.models.functions import Coalesce, Cast
 from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 
@@ -51,6 +51,7 @@ from plane.app.serializers import (
 )
 from plane.bgtasks.issue_activities_task import issue_activity
 from plane.coordination.modules import remove_module_assignments
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     Issue,
     Module,
@@ -444,11 +445,7 @@ class ModuleViewSet(BaseViewSet):
                         # If `avatar_asset` exists, use it to generate the asset URL
                         When(
                             assignees__avatar_asset__isnull=False,
-                            then=Concat(
-                                Value("/api/assets/v2/static/"),
-                                "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                                Value("/"),
-                            ),
+                            then=static_asset_url("assignees__avatar_asset"),
                         ),
                         # If `avatar_asset` is None, fall back to using `avatar` field directly
                         When(
@@ -552,11 +549,7 @@ class ModuleViewSet(BaseViewSet):
                     # If `avatar_asset` exists, use it to generate the asset URL
                     When(
                         assignees__avatar_asset__isnull=False,
-                        then=Concat(
-                            Value("/api/assets/v2/static/"),
-                            "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                            Value("/"),
-                        ),
+                        then=static_asset_url("assignees__avatar_asset"),
                     ),
                     # If `avatar_asset` is None, fall back to using `avatar` field directly
                     When(assignees__avatar_asset__isnull=True, then="assignees__avatar"),

@@ -52,7 +52,7 @@ try {
   const box = await back(page).boundingBox();
   await page.screenshot({ path: `${output}/inbox-mobile.png`, fullPage: true });
   assert.ok(box && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0, JSON.stringify(box));
-  await page.getByPlaceholder("Search commands...").click();
+  await page.getByRole("button", { name: "Search commands", exact: true }).click();
   await page.getByRole("listbox").waitFor();
   await page.screenshot({ path: `${output}/inbox-search-mobile.png`, fullPage: true, animations: "disabled" });
   const searchBox = await page.getByRole("listbox").boundingBox();
