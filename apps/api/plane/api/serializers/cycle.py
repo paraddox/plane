@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+from zoneinfo import ZoneInfo
+
 # Third party imports
-import pytz
 from rest_framework import serializers
 
 # Module imports
@@ -31,7 +32,7 @@ class CycleCreateSerializer(BaseSerializer):
         super().__init__(*args, **kwargs)
         project = self.context.get("project")
         if project and project.timezone:
-            project_timezone = pytz.timezone(project.timezone)
+            project_timezone = ZoneInfo(project.timezone)
             self.fields["start_date"].timezone = project_timezone
             self.fields["end_date"].timezone = project_timezone
 

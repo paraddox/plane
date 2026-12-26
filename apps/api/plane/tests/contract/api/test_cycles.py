@@ -5,7 +5,7 @@
 import pytest
 from rest_framework import status
 from django.utils import timezone
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from plane.db.models import Cycle, Project, ProjectMember, User
@@ -298,6 +298,26 @@ class TestCycleDetailAPIEndpoint:
         assert response.status_code == status.HTTP_200_OK, response.data
         create_cycle.refresh_from_db()
         assert create_cycle.owned_by_id == owner.pk
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        ("start", "expected"),
+        [
+            ("2025-01-15T00:00:00", "2025-01-15T00:00:00+02:00"),
+            ("2025-07-15T00:00:00", "2025-07-15T00:00:00+03:00"),
+            ("2025-07-15T00:00:00Z", "2025-07-15T00:00:00+00:00"),
+        ],
+    )
+    def test_partial_date_update_uses_project_timezone(
+        self, api_key_client, workspace, project, create_cycle, start, expected
+    ):
+        project.timezone = "Europe/Bucharest"
+        project.save(update_fields=["timezone"])
+        url = self.get_cycle_detail_url(workspace.slug, project.id, create_cycle.id)
+        response = api_key_client.patch(url, {"start_date": start}, format="json")
+        assert response.status_code == status.HTTP_200_OK, response.data
+        create_cycle.refresh_from_db()
+        assert create_cycle.start_date == datetime.fromisoformat(expected)
 
     @pytest.mark.django_db
     def test_completed_cycle_only_changes_sort_order(self, api_key_client, workspace, project, create_cycle):
