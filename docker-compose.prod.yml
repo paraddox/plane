@@ -139,6 +139,8 @@ services:
         condition: service_started
       plane-redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/live/health/').then(r => process.exit(r.ok ? 0 : 1))"]
     networks:
       - plane-prod
 
@@ -235,7 +237,7 @@ services:
       - plane-prod
 
   plane-db:
-    image: postgres:15.7-alpine
+    image: postgres:15.20-alpine
     restart: unless-stopped
     command: postgres -c 'max_connections=1000'
     environment:
@@ -267,14 +269,16 @@ services:
       - plane-prod
 
   plane-mq:
-    image: rabbitmq:3.13.6-management-alpine
+    # Opt in to the new node and its own data together. Leave legacy deployments unchanged.
+    image: ${PLANE_RABBITMQ_4_IMAGE:-rabbitmq:3.13.6-management-alpine}
+    hostname: ${PLANE_RABBITMQ_4_IMAGE:+plane-mq}
     restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-plane}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-plane}
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
+      - rabbitmq_data${PLANE_RABBITMQ_4_IMAGE:+_v4}:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -284,7 +288,7 @@ services:
       - plane-prod
 
   plane-minio:
-    image: minio/minio
+    image: ${PLANE_STORAGE_IMAGE:-minio/minio}
     restart: unless-stopped
     command: server /export --console-address ":9090"
     environment:
@@ -304,6 +308,7 @@ services:
       - "${PLANE_BIND_HOST:-127.0.0.1}:${PLANE_PORT:-18130}:80"
     environment:
       SITE_ADDRESS: :80
+      PLANE_PUBLIC_URL: ${PLANE_PUBLIC_URL:-http://localhost:18130}
       CERT_EMAIL: ""
       CERT_ACME_DNS: ""
       CERT_ACME_CA: https://acme-v02.api.letsencrypt.org/directory
@@ -313,15 +318,15 @@ services:
       BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-uploads}
     depends_on:
       web:
-        condition: service_started
+        condition: service_healthy
       api:
-        condition: service_started
+        condition: service_healthy
       space:
-        condition: service_started
+        condition: service_healthy
       admin:
-        condition: service_started
+        condition: service_healthy
       live:
-        condition: service_started
+        condition: service_healthy
       plane-minio:
         condition: service_started
     networks:
@@ -332,6 +337,7 @@ volumes:
   redisdata:
   uploads:
   rabbitmq_data:
+  rabbitmq_data_v4:
 
 networks:
   plane-prod:

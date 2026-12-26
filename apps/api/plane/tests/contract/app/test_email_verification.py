@@ -13,6 +13,7 @@ from django.conf import settings
 from django.contrib.auth import SESSION_KEY
 from django.core import mail
 from django.core.cache import cache
+from django.core.management import call_command
 from django.test import Client
 from django.utils import timezone
 
@@ -29,6 +30,7 @@ from plane.authentication.rate_limit import MAGIC_CODE_FAILED_ATTEMPT_LIMIT
 from plane.authentication.views.app.password_management import generate_password_token
 from plane.authentication.views.verification import _login
 from plane.db.models import User
+from plane.license.api.views.activation import activation_key
 from plane.license.models import Instance, InstanceAdmin, InstanceConfiguration
 from plane.settings.redis import redis_instance
 
@@ -413,6 +415,31 @@ def test_browser_trust_survives_startup_cache_clear(client, account):
     assert password_login(client, account).url != VERIFY
     assert client.session[SESSION_KEY] == str(account.pk)
     assert len(mail.outbox) == 1
+
+
+def test_api_startup_preserves_pending_sign_in_and_activation_cooldown(client, account, settings):
+    settings.CACHES = {
+        "default": {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": settings.REDIS_URL,
+            "KEY_PREFIX": uuid4().hex,
+        }
+    }
+    assert password_login(client, account).url == VERIFY
+    key = activation_key(account)
+    cache.set(key, True, settings.PASSWORD_RESET_TIMEOUT)
+    cache.set("/api/instances/", "old response")
+    try:
+        # A database-wide flush would affect unrelated keys even with a test prefix.
+        with patch.object(cache, "clear") as flush:
+            call_command("clear_cache")
+            flush.assert_not_called()
+        assert cache.get("/api/instances/") is None
+        assert cache.get(key) is True
+        post_verification(client, VERIFY, {"code": last_code()})
+        assert client.session[SESSION_KEY] == str(account.pk)
+    finally:
+        cache.delete_many([key, "/api/instances/"])
 
 
 def test_trusted_login_rechecks_password_after_concurrent_reset(client, account):

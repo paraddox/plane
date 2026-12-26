@@ -16,6 +16,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import requests
+from celery.exceptions import Retry
 from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import mail, signing
@@ -479,6 +480,8 @@ def test_workspace_invitation_and_issue_update_send_through_graph(
 ):
     enable(admin, sender)
     user, member, _ = roster
+    user.set_password("now-set")
+    user.save()
     invite = WorkspaceMemberInvite.objects.create(email="new@example.org", token="invite-token", workspace=workspace)
     workspace_invitation(invite.email, workspace.id, invite.token, settings.APP_BASE_URL, create_user.email)
     assert len(provider[1]) == 1
@@ -513,10 +516,13 @@ def test_workspace_invitation_and_issue_update_send_through_graph(
     assert f"{settings.APP_BASE_URL}/{workspace.slug}/projects/" in provider[1][1].get_body(("html",)).get_content()
 
 
-@pytest.mark.parametrize("removed", ["project", "workspace", "user"])
+@pytest.mark.parametrize("removed", ["project", "workspace", "user", "pending_activation"])
 def test_queued_digest_rechecks_access_before_sending(admin, sender, provider, create_user, roster, settings, removed):
     enable(admin, sender)
     user, member, _ = roster
+    if removed != "pending_activation":
+        user.set_password("now-set")
+        user.save()
     issue = Issue.objects.create(project=member.project, name="No longer shared")
     log = EmailNotificationLog.objects.create(
         receiver=user, triggered_by=create_user, entity_identifier=issue.id, entity_name="issue", data={}
@@ -525,13 +531,54 @@ def test_queued_digest_rechecks_access_before_sending(admin, sender, provider, c
         ProjectMember.objects.filter(pk=member.pk).delete()
     elif removed == "workspace":
         WorkspaceMember.objects.filter(member=user).update(is_active=False)
-    else:
+    elif removed == "user":
         User.objects.filter(pk=user.pk).update(is_active=False)
     with patch("plane.bgtasks.email_notification_task.redis_instance") as redis:
         redis.return_value.get.return_value = settings.APP_BASE_URL.encode()
         send_email_notification(issue.id, {}, user.pk, [log.pk])
     log.refresh_from_db()
     assert log.sent_at is None and not provider[1]
+
+
+@pytest.mark.parametrize("delay", [0, 17])
+def test_throttled_digest_retries_after_graph_delay_without_duplicate_mail(
+    admin, sender, provider, create_user, roster, delay
+):
+    enable(admin, sender)
+    user, member, _ = roster
+    user.set_password("now-set")
+    user.save()
+    issue = Issue.objects.create(project=member.project, name="Delayed mail")
+    log = EmailNotificationLog.objects.create(
+        receiver=user,
+        triggered_by=create_user,
+        entity_identifier=issue.id,
+        entity_name="issue",
+        data={},
+        processed_at=timezone.now(),
+    )
+    args = (issue.id, {}, user.pk, [log.pk])
+    with patch("plane.bgtasks.email_notification_task.redis_instance") as redis:
+        redis.return_value.get.return_value = None
+
+        def requeue(*, exc, countdown):
+            # Another worker can consume the retry as soon as it is published.
+            redis.return_value.delete.assert_called_once_with(redis.return_value.set.call_args.args[0])
+            assert countdown == delay
+            raise Retry(exc=exc)
+
+        with (
+            patch.object(httpx, "post", return_value=httpx.Response(429, headers={"Retry-After": str(delay)})),
+            patch.object(send_email_notification, "retry", side_effect=requeue),
+            pytest.raises(Retry),
+        ):
+            send_email_notification(*args)
+        log.refresh_from_db()
+        assert log.sent_at is None
+        send_email_notification(*args)
+        send_email_notification(*args)
+    log.refresh_from_db()
+    assert log.sent_at and len(provider[1]) == 1
 
 
 def test_environment_smtp_and_graph_login_share_delivery_check(admin, sender, provider, monkeypatch, settings):

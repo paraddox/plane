@@ -9,11 +9,17 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models.functions import Cast, Concat
 
 # Module import
 from plane.utils.path_validator import sanitize_filename
 
 from .base import BaseModel
+
+
+def static_asset_url(asset_field: str) -> Concat:
+    # PostgreSQL needs a text expression when concatenating a UUID with a path.
+    return Concat(models.Value("/api/assets/v2/static/"), Cast(asset_field, models.CharField()), models.Value("/"))
 
 
 def get_upload_path(instance, filename):

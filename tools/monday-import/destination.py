@@ -23,6 +23,7 @@ from plane.db.models import (
     IssueLabel,
     IssueLink,
     IssueRelation,
+    IssueSubscriber,
     IssueType,
     Label,
     Module,
@@ -213,6 +214,7 @@ class Destination:
             "visibility": ProjectNetwork(project.network).name.lower(),
             "identifier": project.identifier,
             "operator": str(self.operator.pk),
+            "subscriptions": "mapped_creator_and_assignees",
         }
         self.digest = fingerprint(
             {
@@ -230,6 +232,10 @@ class Destination:
         if email is None:
             return self.operator
         return self.users[normal(email)]
+
+    def subscriber_ids(self, row):
+        # A missing author uses the operator for attribution only.
+        return {self.user(email).pk for email in (row["author"], *row["assignees"]) if email is not None}
 
     def state(self, row):
         state = self.states.get(row["state"]) if "state" in row else self.default
@@ -340,6 +346,7 @@ class Destination:
             for key, tag in self.plan["labels"].items()
         }
         issues = {}
+        subscriptions = []
         for row in self.plan["rows"]:
             creator = self.user(row["author"])
             state = self.state(row)
@@ -369,6 +376,17 @@ class Destination:
                 make(ModuleIssue, project, self.operator, issue=issue, module=modules[row["group"]])
             for email in row["assignees"]:
                 make(IssueAssignee, project, self.operator, issue=issue, assignee=self.user(email))
+            subscriptions.extend(
+                IssueSubscriber(
+                    workspace_id=project.workspace_id,
+                    project=project,
+                    issue=issue,
+                    subscriber_id=user_id,
+                    created_by=self.operator,
+                    updated_by=self.operator,
+                )
+                for user_id in self.subscriber_ids(row)
+            )
             for key in row["labels"]:
                 make(IssueLabel, project, self.operator, issue=issue, label=labels[key])
             urls = {key: self.attach(issue, key, folder) for key in row["files"]}
@@ -393,6 +411,7 @@ class Destination:
                 )
                 stamp(comment, post)
                 comments[post["id"]] = comment
+        IssueSubscriber.objects.bulk_create(subscriptions)
         for key, other, kind in self.plan["relations"]:
             make(
                 IssueRelation,
@@ -445,6 +464,7 @@ class Destination:
             records(Issue).select_related("coordination_contract"), {row["id"] for row in rows}, "Work item"
         )
         assignments = pairs(IssueAssignee, "assignee_id")
+        subscriptions = pairs(IssueSubscriber, "subscriber_id")
         tags = pairs(IssueLabel, "label_id")
         groups = pairs(ModuleIssue, "module_id")
         links = pairs(IssueLink, "url")
@@ -513,6 +533,7 @@ class Destination:
                 and groups[issue.pk] == ({modules[row["group"]].pk} if row["group"] in modules else set()),
                 f"Metadata mismatch: {key}",
             )
+            require(subscriptions[issue.pk] == self.subscriber_ids(row), f"Subscription mismatch: {key}")
             for post in row["comments"]:
                 comment = comments[post["id"]]
                 require(

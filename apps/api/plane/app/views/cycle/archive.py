@@ -23,13 +23,14 @@ from django.db.models import (
     Sum,
     FloatField,
 )
-from django.db.models.functions import Coalesce, Cast, Concat
+from django.db.models.functions import Coalesce, Cast
 from django.utils import timezone
 
 # Third party imports
 from rest_framework import status
 from rest_framework.response import Response
 from plane.app.permissions import allow_permission, ROLE
+from plane.db.models.asset import static_asset_url
 from plane.db.models import Cycle, UserFavorite, Issue, Label, User, Project
 from plane.utils.analytics_plot import burndown_plot
 
@@ -378,11 +379,7 @@ class CycleArchiveUnarchiveEndpoint(BaseAPIView):
                             # If `avatar_asset` exists, use it to generate the asset URL
                             When(
                                 assignees__avatar_asset__isnull=False,
-                                then=Concat(
-                                    Value("/api/assets/v2/static/"),
-                                    "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                                    Value("/"),
-                                ),
+                                then=static_asset_url("assignees__avatar_asset"),
                             ),
                             # If `avatar_asset` is None, fall back to using `avatar` field directly
                             When(
@@ -483,11 +480,7 @@ class CycleArchiveUnarchiveEndpoint(BaseAPIView):
                         # If `avatar_asset` exists, use it to generate the asset URL
                         When(
                             assignees__avatar_asset__isnull=False,
-                            then=Concat(
-                                Value("/api/assets/v2/static/"),
-                                "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                                Value("/"),
-                            ),
+                            then=static_asset_url("assignees__avatar_asset"),
                         ),
                         # If `avatar_asset` is None, fall back to using `avatar` field directly
                         When(

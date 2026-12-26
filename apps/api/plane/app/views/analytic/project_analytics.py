@@ -12,6 +12,7 @@ from django.utils import timezone
 from datetime import timedelta
 from plane.app.views.base import BaseAPIView
 from plane.app.permissions import ROLE, allow_permission
+from plane.db.models.asset import static_asset_url
 from plane.db.models import (
     Project,
     Issue,
@@ -22,7 +23,6 @@ from plane.db.models import (
 )
 from django.db import models
 from django.db.models import F, Case, When, Value
-from django.db.models.functions import Concat
 from plane.utils.build_chart import build_analytics_chart
 from plane.utils.date_utils import (
     get_analytics_filters,
@@ -139,11 +139,7 @@ class ProjectAdvanceAnalyticsStatsEndpoint(ProjectAdvanceAnalyticsBaseView):
                     # If `avatar_asset` exists, use it to generate the asset URL
                     When(
                         assignees__avatar_asset__isnull=False,
-                        then=Concat(
-                            Value("/api/assets/v2/static/"),
-                            "assignees__avatar_asset",  # Assuming avatar_asset has an id or relevant field
-                            Value("/"),
-                        ),
+                        then=static_asset_url("assignees__avatar_asset"),
                     ),
                     # If `avatar_asset` is None, fall back to using `avatar` field directly
                     When(assignees__avatar_asset__isnull=True, then="assignees__avatar"),
