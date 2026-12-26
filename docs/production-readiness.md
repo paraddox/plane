@@ -109,9 +109,12 @@ reconcile new records and files before restoring; do not overwrite new work.
 ## Evidence from the isolated candidate
 
 - All six production app images built for Linux amd64. Python dependency checks,
-  Django system checks, migration consistency, and 987 API and importer tests
-  (62 subtests) passed, including Spaces feedback and immediate mail retries.
+  Django system checks, migration consistency, and 990 API and importer tests
+  (62 subtests) passed, including Spaces feedback, immediate mail retries and
+  partial cycle updates in summer and winter time.
   Web, services and Live tests and six TypeScript checks passed.
+- The rebuilt Admin image became healthy with its bundle present and unhealthy
+  with the bundle hidden, even though Nginx still served its default root page.
 - A synthetic PostgreSQL dump restored, upgraded from migration 0139 through 0141,
   and retained the test records. Browser and API checks covered manual and agent
   overrides, project settings, releases, key management, task previews, inbox return
