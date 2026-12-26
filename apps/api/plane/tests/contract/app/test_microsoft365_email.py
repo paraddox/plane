@@ -540,8 +540,9 @@ def test_queued_digest_rechecks_access_before_sending(admin, sender, provider, c
     assert log.sent_at is None and not provider[1]
 
 
+@pytest.mark.parametrize("delay", [0, 17])
 def test_throttled_digest_retries_after_graph_delay_without_duplicate_mail(
-    admin, sender, provider, create_user, roster
+    admin, sender, provider, create_user, roster, delay
 ):
     enable(admin, sender)
     user, member, _ = roster
@@ -559,13 +560,19 @@ def test_throttled_digest_retries_after_graph_delay_without_duplicate_mail(
     args = (issue.id, {}, user.pk, [log.pk])
     with patch("plane.bgtasks.email_notification_task.redis_instance") as redis:
         redis.return_value.get.return_value = None
+
+        def requeue(*, exc, countdown):
+            # Another worker can consume the retry as soon as it is published.
+            redis.return_value.delete.assert_called_once_with(redis.return_value.set.call_args.args[0])
+            assert countdown == delay
+            raise Retry(exc=exc)
+
         with (
-            patch.object(httpx, "post", return_value=httpx.Response(429, headers={"Retry-After": "17"})),
-            patch.object(send_email_notification, "retry", side_effect=Retry()) as retry,
+            patch.object(httpx, "post", return_value=httpx.Response(429, headers={"Retry-After": str(delay)})),
+            patch.object(send_email_notification, "retry", side_effect=requeue),
             pytest.raises(Retry),
         ):
             send_email_notification(*args)
-        assert retry.call_args.kwargs["countdown"] == 17
         log.refresh_from_db()
         assert log.sent_at is None
         send_email_notification(*args)

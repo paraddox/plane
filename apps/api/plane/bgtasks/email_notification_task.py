@@ -169,6 +169,7 @@ def send_email_notification(self, issue_id, notification_data, receiver_id, emai
     lock_id = f"send_email_notif_{issue_id}_{receiver_id}_{ids_str}"
 
     locked = False
+    throttled = None
     try:
         locked = acquire_lock(lock_id=lock_id)
         if locked:
@@ -303,9 +304,13 @@ def send_email_notification(self, issue_id, notification_data, receiver_id, emai
         return
     except MailThrottled as exc:
         # Graph explicitly rejected this request. A transport timeout is ambiguous and must not be replayed.
-        raise self.retry(exc=exc, countdown=exc.retry_after)
+        throttled = exc
     except Exception as e:
         log_exception(e)
     finally:
         if locked:
             release_lock(lock_id=lock_id)
+
+    if throttled is not None:
+        # Celery publishes the retry immediately, so release the duplicate-send lock first.
+        raise self.retry(exc=throttled, countdown=throttled.retry_after)
