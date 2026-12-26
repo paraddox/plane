@@ -84,6 +84,6 @@ COPY --from=installer /app/apps/admin/build/client /usr/share/nginx/html/god-mod
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:3000/ >/dev/null || exit 1
+  CMD curl -fsS http://127.0.0.1:3000/god-mode/ >/dev/null || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]
