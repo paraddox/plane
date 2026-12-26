@@ -5,7 +5,7 @@
 # Django imports
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import Q, UUIDField, Value, F, Case, When, JSONField, CharField
+from django.db.models import Q, UUIDField, Value, F, Case, When, CharField
 from django.db.models.functions import Coalesce, JSONObject
 from django.db.models import QuerySet
 
@@ -70,6 +70,38 @@ def issue_queryset_grouper(
     return queryset.annotate(**default_annotations)
 
 
+def _actor_details(actor: str) -> JSONObject:
+    return JSONObject(
+        id=F(f"{actor}__id"),
+        first_name=F(f"{actor}__first_name"),
+        last_name=F(f"{actor}__last_name"),
+        avatar=F(f"{actor}__avatar"),
+        avatar_url=Case(
+            When(**{f"{actor}__avatar_asset__isnull": False}, then=static_asset_url(f"{actor}__avatar_asset")),
+            default=F(f"{actor}__avatar"),
+            output_field=CharField(),
+        ),
+        display_name=F(f"{actor}__display_name"),
+    )
+
+
+def issue_feedback_annotations() -> dict[str, ArrayAgg]:
+    return {
+        "vote_items": ArrayAgg(
+            JSONObject(vote=F("votes__vote"), actor_details=_actor_details("votes__actor")),
+            filter=Q(votes__isnull=False, votes__deleted_at__isnull=True),
+            distinct=True,
+            default=[],
+        ),
+        "reaction_items": ArrayAgg(
+            JSONObject(reaction=F("issue_reactions__reaction"), actor_details=_actor_details("issue_reactions__actor")),
+            filter=Q(issue_reactions__isnull=False, issue_reactions__deleted_at__isnull=True),
+            distinct=True,
+            default=[],
+        ),
+    }
+
+
 def issue_on_results(
     issues: QuerySet[Issue], group_by: Optional[str], sub_group_by: Optional[str]
 ) -> List[Dict[str, Any]]:
@@ -108,70 +140,7 @@ def issue_on_results(
 
     required_fields.extend(original_list)
 
-    issues = issues.annotate(
-        vote_items=ArrayAgg(
-            Case(
-                When(
-                    votes__isnull=False,
-                    votes__deleted_at__isnull=True,
-                    then=JSONObject(
-                        vote=F("votes__vote"),
-                        actor_details=JSONObject(
-                            id=F("votes__actor__id"),
-                            first_name=F("votes__actor__first_name"),
-                            last_name=F("votes__actor__last_name"),
-                            avatar=F("votes__actor__avatar"),
-                            avatar_url=Case(
-                                When(
-                                    votes__actor__avatar_asset__isnull=False,
-                                    then=static_asset_url("votes__actor__avatar_asset"),
-                                ),
-                                default=F("votes__actor__avatar"),
-                                output_field=CharField(),
-                            ),
-                            display_name=F("votes__actor__display_name"),
-                        ),
-                    ),
-                ),
-                default=None,
-                output_field=JSONField(),
-            ),
-            filter=Q(votes__isnull=False, votes__deleted_at__isnull=True),
-            distinct=True,
-        ),
-        reaction_items=ArrayAgg(
-            Case(
-                When(
-                    issue_reactions__isnull=False,
-                    issue_reactions__deleted_at__isnull=True,
-                    then=JSONObject(
-                        reaction=F("issue_reactions__reaction"),
-                        actor_details=JSONObject(
-                            id=F("issue_reactions__actor__id"),
-                            first_name=F("issue_reactions__actor__first_name"),
-                            last_name=F("issue_reactions__actor__last_name"),
-                            avatar=F("issue_reactions__actor__avatar"),
-                            avatar_url=Case(
-                                When(
-                                    issue_reactions__actor__avatar_asset__isnull=False,
-                                    then=static_asset_url("issue_reactions__actor__avatar_asset"),
-                                ),
-                                default=F("issue_reactions__actor__avatar"),
-                                output_field=CharField(),
-                            ),
-                            display_name=F("issue_reactions__actor__display_name"),
-                        ),
-                    ),
-                ),
-                default=None,
-                output_field=JSONField(),
-            ),
-            filter=Q(issue_reactions__isnull=False, issue_reactions__deleted_at__isnull=True),
-            distinct=True,
-        ),
-    ).values(*required_fields, "vote_items", "reaction_items")
-
-    return issues
+    return issues.annotate(**issue_feedback_annotations()).values(*required_fields, "vote_items", "reaction_items")
 
 
 def issue_group_values(
