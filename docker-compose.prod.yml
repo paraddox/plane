@@ -269,15 +269,16 @@ services:
       - plane-prod
 
   plane-mq:
-    image: ${PLANE_RABBITMQ_IMAGE:-rabbitmq:3.13.6-management-alpine}
-    hostname: ${PLANE_RABBITMQ_HOSTNAME:-}
+    # Opt in to the new node and its own data together. Leave legacy deployments unchanged.
+    image: ${PLANE_RABBITMQ_4_IMAGE:-rabbitmq:3.13.6-management-alpine}
+    hostname: ${PLANE_RABBITMQ_4_IMAGE:+plane-mq}
     restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-plane}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-plane}
     volumes:
-      - rabbitmq_data:/var/lib/rabbitmq
+      - rabbitmq_data${PLANE_RABBITMQ_4_IMAGE:+_v4}:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -336,6 +337,7 @@ volumes:
   redisdata:
   uploads:
   rabbitmq_data:
+  rabbitmq_data_v4:
 
 networks:
   plane-prod:

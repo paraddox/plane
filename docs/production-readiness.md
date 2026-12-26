@@ -35,8 +35,8 @@ select the new storage server or broker.
   active memberships, issue and comment totals, an attachment download and checksum,
   and that the configured mail credential can be read without sending. Keep the
   original backup untouched. Do not copy production credentials into this repository.
-- Copy only the reviewed `PLANE_STORAGE_IMAGE`, `PLANE_RABBITMQ_IMAGE` and
-  `PLANE_RABBITMQ_HOSTNAME` values from [the production example](../.env.production.example)
+- Copy only the reviewed `PLANE_STORAGE_IMAGE` and `PLANE_RABBITMQ_4_IMAGE`
+  values from [the production example](../.env.production.example)
   into the candidate environment. Never replace the deployed environment with the
   example. Check the exact pinned [Silo](https://github.com/pgsty/silo) image against
   the restored uploads. Keep the same bucket, credentials and volume mount.
@@ -54,13 +54,16 @@ select the new storage server or broker.
    drain. Check RabbitMQ ready and unacknowledged message counts **and** Celery
    active, reserved and scheduled tasks. Stop if anything is outstanding. Stop the
    worker and broker, then take a final consistent backup before changing services.
-2. Use a fresh, empty broker volume for RabbitMQ 4.4 with the stable node name
-   `rabbit@plane-mq`. Retain the old volume or its verified offline copy and check
-   backup coverage of the new one. Do not point 4.4 at 3.13 data for an in-place
-   upgrade. If the broker cannot be drained, plan a [supported upgrade path](https://www.rabbitmq.com/docs/upgrade)
+2. Setting `PLANE_RABBITMQ_4_IMAGE` selects the stable node name `rabbit@plane-mq`
+   and a separate Compose volume, `rabbitmq_data_v4`. Verify it is fresh for the
+   first 4.4 start. Retain the old `rabbitmq_data` volume and original node name
+   for rollback. Update backup coverage to include the new volume. Do not point
+   4.4 at 3.13 data for an in-place upgrade. If the broker cannot be drained,
+   plan a [supported upgrade path](https://www.rabbitmq.com/docs/upgrade)
    instead. [Broker restores](https://www.rabbitmq.com/docs/backup) need the original
-   node identity. Upgrade the worker with the broker: the old Celery worker failed
-   to consume on 4.4 even though the broker was healthy.
+   node identity, not a new random container hostname. Upgrade the worker with the
+   broker: the old Celery worker failed to consume on 4.4 even though the broker
+   was healthy.
 3. Start the selected infrastructure. Run the normal `--profile migrate run --rm migrator`
    step, then start the application and workers. Check `manage.py migrate --check`,
    service health, a real queue consumer and a completed job. A running container
@@ -106,8 +109,9 @@ reconcile new records and files before restoring; do not overwrite new work.
 ## Evidence from the isolated candidate
 
 - All six production app images built for Linux amd64. Python dependency checks,
-  Django system checks, migration consistency, and 983 API and importer tests
-  (62 subtests) passed. Web, services and Live tests and six TypeScript checks passed.
+  Django system checks, migration consistency, and 987 API and importer tests
+  (62 subtests) passed, including Spaces feedback and immediate mail retries.
+  Web, services and Live tests and six TypeScript checks passed.
 - A synthetic PostgreSQL dump restored, upgraded from migration 0139 through 0141,
   and retained the test records. Browser and API checks covered manual and agent
   overrides, project settings, releases, key management, task previews, inbox return
@@ -118,8 +122,10 @@ reconcile new records and files before restoring; do not overwrite new work.
   codes across restart passed. A real queue worker delivered a test digest locally.
   Graph responses, including [throttling](https://learn.microsoft.com/en-us/graph/throttling),
   were simulated. This was not a live Microsoft 365 deliverability test.
-- Queued jobs survived broker recreation with the same node name. Synthetic storage
-  tests checked file hashes across the switch and a rollback read, including a
+- Queued jobs survived broker recreation with the same node name. In a separate
+  Compose cutover, 4.4 started with a clean volume and retained its test vhost on
+  recreation. The original 3.13 volume restored its own vhost with the saved node name.
+- Synthetic storage tests checked file hashes across the switch and a rollback read, including a
   429,911,283-byte object and HTML downloads. A sample import preserved hierarchy,
   a threaded comment, attachment and subscriptions without notification fan-out.
 - A second synthetic board exercised a larger import:
