@@ -123,3 +123,7 @@ link is valid for 14 days or until the account is claimed. Ordinary password res
 and the shared activation resend cooldown each remain one hour. The browser submits
 one address at a time; keep the page open.
 If a request fails, check Sent Items before reviewing remaining recipients.
+
+Workspace and project invitations also expire 14 days after creation. Editing a role
+or message does not restart the clock. After expiry, invite the person again to
+issue a new link. The old link stays inactive.

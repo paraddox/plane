@@ -3,10 +3,12 @@
 # See the LICENSE file for details.
 
 # Type imports
+from datetime import timedelta
 from functools import partial
 from typing import Any
 
 # Django imports
+from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 
@@ -57,6 +59,22 @@ class SoftDeletionQuerySet(models.QuerySet):
 class SoftDeletionManager(models.Manager):
     def get_queryset(self):
         return SoftDeletionQuerySet(self.model, using=self._db).filter(deleted_at__isnull=True)
+
+
+class InvitationManager(SoftDeletionManager):
+    """Apply the same deadline to emailed links, signup and signed-in invite lists."""
+
+    @staticmethod
+    def cutoff():
+        return timezone.now() - timedelta(seconds=settings.INVITATION_TIMEOUT)
+
+    def get_queryset(self):
+        return super().get_queryset().filter(created_at__gte=self.cutoff())
+
+    def retire_expired(self, workspace, emails):
+        # Free the unique workspace/email pair without reviving or reusing the old URL.
+        expired = super().get_queryset().filter(workspace=workspace, email__in=emails, created_at__lt=self.cutoff())
+        return expired.delete()
 
 
 class SoftDeleteModel(models.Model):

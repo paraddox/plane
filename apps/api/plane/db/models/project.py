@@ -14,7 +14,7 @@ from django.db import models
 from django.db.models import Q
 
 # Module imports
-from plane.db.mixins import AuditModel
+from plane.db.mixins import AuditModel, InvitationManager
 
 from .base import BaseModel
 
@@ -204,6 +204,8 @@ class ProjectAccessRequest(ProjectBaseModel):
 
 
 class ProjectMemberInvite(ProjectBaseModel):
+    objects = InvitationManager()
+
     email = models.CharField(max_length=255)
     accepted = models.BooleanField(default=False)
     token = models.CharField(max_length=255)

@@ -13,6 +13,7 @@ from django.db import models
 
 # Module imports
 from .base import BaseModel
+from plane.db.mixins import InvitationManager
 from plane.utils.constants import RESTRICTED_WORKSPACE_SLUGS
 from plane.utils.color import get_random_color
 
@@ -232,6 +233,8 @@ class WorkspaceMember(BaseModel):
 
 
 class WorkspaceMemberInvite(BaseModel):
+    objects = InvitationManager()
+
     workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="workspace_member_invite")
     email = models.CharField(max_length=255)
     accepted = models.BooleanField(default=False)
