@@ -200,7 +200,7 @@ def members(args, targets, counts, writing):
         "access_review": {b: t.plan["access"]["review"] for b, t in targets.items() if "access" in t.plan},
         "site": origin,
         "email_domains": domains,
-        "lifetime_seconds": settings.PASSWORD_RESET_TIMEOUT if origin else None,
+        "lifetime_seconds": settings.ACCOUNT_ACTIVATION_TIMEOUT if origin else None,
     }
     digest = fingerprint(
         ["members", result, people, renewals, {k: t.digest for k, t in targets.items()}, sorted(roles.items())]

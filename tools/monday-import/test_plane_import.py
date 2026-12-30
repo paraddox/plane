@@ -10,13 +10,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import destination
 from django.conf import settings
-from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import mail, signing
 from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from django.utils.http import urlsafe_base64_decode
 from migrate import execute, parser
+from plane.authentication.activation import ActivationTokenGenerator
 from plane.db.models import (
     AttachmentReference,
     EmailNotificationLog,
@@ -1085,7 +1085,7 @@ class AccountImportTests(TransactionTestCase):
             user = User.objects.get(email=entry["email"])
             self.assertEqual(params["email"], [user.email])
             self.assertEqual(urlsafe_base64_decode(params["uidb64"][0]).decode(), str(user.pk))
-            self.assertTrue(PasswordResetTokenGenerator().check_token(user, params["token"][0]))
+            self.assertTrue(ActivationTokenGenerator().check_token(user, params["token"][0]))
             self.assertFalse(user.has_usable_password() or user.is_email_verified)
             self.assertTrue(user.profile.is_onboarded)
             self.assertEqual(user.profile.last_workspace_id, self.project.workspace_id)

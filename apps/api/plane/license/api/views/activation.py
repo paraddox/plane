@@ -12,8 +12,7 @@ from django.utils.html import format_html
 from rest_framework import serializers, status
 from rest_framework.response import Response
 
-from plane.authentication.activation import ActivationError, receipt_members, site
-from plane.authentication.views.app.password_management import generate_password_token
+from plane.authentication.activation import ActivationError, generate_activation_token, receipt_members, site
 from plane.db.models import Workspace
 from plane.license.utils.mail import email_connection, is_email_configured
 from plane.license.utils.microsoft365 import MailError
@@ -30,7 +29,7 @@ def activation_key(user):
 
 
 def activation_message(user, origin):
-    uid, token = generate_password_token(user)
+    uid, token = generate_activation_token(user)
     params = urlencode({"uidb64": uid, "token": token, "email": user.email})
     link = f"{origin}/accounts/reset-password/?{params}"
     connection, sender = email_connection()
@@ -94,7 +93,7 @@ class ActivationEmailEndpoint(BaseAPIView):
             return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         # Do not keep database locks across an external call. Coalesce double clicks
-        # and overlapping admin sessions for the lifetime of the password link.
+        # and overlapping admin sessions without preventing a replacement for two weeks.
         if not cache.add(key, True, timeout=settings.PASSWORD_RESET_TIMEOUT):
             return Response({"error": "An activation was already submitted."}, status=status.HTTP_409_CONFLICT)
         try:

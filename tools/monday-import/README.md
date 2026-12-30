@@ -373,8 +373,8 @@ any file. To re-run `verify`, use the reviewed mapping with only the converted m
 changed to their Monday emails. Do not re-run the board load.
 
 Keep the JSON private. **Send only the matching `activation_url` to each person**, never the
-whole file. Open it signed out, set a password, then sign in with the Monday address. Plane's
-password reset timeout applies; the file records the UTC expiry. To get fresh links, keep the
+whole file. Open it signed out, set a password, then sign in with the Monday address. First-password
+links last 14 days or until the account is claimed; the file records the UTC expiry. To get fresh links, keep the
 original signed receipt in the JSON and choose a new output filename:
 
 ```sh

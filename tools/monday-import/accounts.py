@@ -15,7 +15,6 @@ from django.db import connection, transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 from plane.authentication import activation
-from plane.authentication.views.app.password_management import generate_password_token
 from plane.db.models import Profile, User
 from plane.db.models.user import get_default_onboarding
 from source import ImportProblem, read, require
@@ -47,10 +46,10 @@ def pending(workspace_id, expected, projects, *, converting=False, lock=False):
 
 
 def save_links(output, origin, workspace_id, members, projects):
-    expires = timezone.now().replace(microsecond=0) + timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT)
+    expires = timezone.now().replace(microsecond=0) + timedelta(seconds=settings.ACCOUNT_ACTIVATION_TIMEOUT)
     links = []
     for user in sorted(members, key=lambda u: u.email):
-        uid, token = generate_password_token(user)
+        uid, token = activation.generate_activation_token(user)
         query = urlencode({"uidb64": uid, "token": token, "email": user.email})
         links.append(
             {
@@ -104,10 +103,10 @@ def convert(args, target):
     require(
         not User.objects.annotate(address=Lower("email")).filter(address__in=emails).exists(), "Email already in Plane"
     )
-    digest = fingerprint([target.digest, origin, domains, settings.PASSWORD_RESET_TIMEOUT])
+    digest = fingerprint([target.digest, origin, domains, settings.ACCOUNT_ACTIVATION_TIMEOUT])
     result = {"target": target.identity, "accounts": len(members), "email_domains": domains, "site": origin}
     if not writing:
-        return dict(result, status="ready", confirm=digest, lifetime_seconds=settings.PASSWORD_RESET_TIMEOUT)
+        return dict(result, status="ready", confirm=digest, lifetime_seconds=settings.ACCOUNT_ACTIVATION_TIMEOUT)
     require(args.confirm == digest, "Accounts or target changed. Run check-accounts again")
     for user in members:
         user.email = destinations[user.pk]
