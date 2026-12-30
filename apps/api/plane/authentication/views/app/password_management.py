@@ -22,6 +22,7 @@ from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.views import View
 
 # Module imports
+from plane.authentication.activation import ActivationTokenGenerator
 from plane.bgtasks.forgot_password_task import forgot_password
 from plane.license.models import Instance
 from plane.db.models import User
@@ -113,7 +114,10 @@ class ResetPasswordEndpoint(View):
                 return HttpResponseRedirect(url)
 
             # check if the token is valid for the user
-            if not PasswordResetTokenGenerator().check_token(user, token):
+            if not (
+                PasswordResetTokenGenerator().check_token(user, token)
+                or ActivationTokenGenerator().check_token(user, token)
+            ):
                 exc = AuthenticationException(
                     error_code=AUTHENTICATION_ERROR_CODES["INVALID_PASSWORD_TOKEN"],
                     error_message="INVALID_PASSWORD_TOKEN",

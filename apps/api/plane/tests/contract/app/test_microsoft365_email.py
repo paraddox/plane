@@ -20,8 +20,11 @@ from celery.exceptions import Retry
 from django.contrib.auth import SESSION_KEY
 from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import mail, signing
+from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import base36_to_int
+from freezegun import freeze_time
 from rest_framework.test import APIClient
 
 from plane.bgtasks.analytic_plot_export import send_export_email
@@ -255,7 +258,9 @@ def test_only_confirmed_activation_issues_fresh_password_link(admin, sender, pro
     ]
     assert provider[1] == []
     send = dict(preview, action="send", user_id=str(user.pk), site=result["site"], confirm_email=user.email)
-    assert admin.post(ACTIVATIONS, send, format="json").status_code == 200
+    issued = timezone.now().replace(microsecond=0)
+    with freeze_time(issued):
+        assert admin.post(ACTIVATIONS, send, format="json").status_code == 200
     assert admin.post(ACTIVATIONS, send, format="json").status_code == 409
     assert admin.post(ACTIVATIONS, preview, format="json").json()["recipients"][0]["submitted"]
     (message,) = provider[1]
@@ -264,11 +269,43 @@ def test_only_confirmed_activation_issues_fresh_password_link(admin, sender, pro
     assert url.netloc == "plane.example.org" and url.path == "/accounts/reset-password/"
     params = parse_qs(url.query)
     assert params["email"] == [user.email]
-    assert PasswordResetTokenGenerator().check_token(user, params["token"][0])
-    user.set_password("now-set")
-    user.save()
+    token = params["token"][0]
+    assert not PasswordResetTokenGenerator().check_token(user, token)
+    endpoint = f"/auth/reset-password/{params['uidb64'][0]}/{token}/"
+    with freeze_time(issued + timedelta(days=14, seconds=1)):
+        assert "INVALID_PASSWORD_TOKEN" in APIClient().post(endpoint, {"password": str(uuid4())}).url
+    with freeze_time(issued + timedelta(days=14)):
+        assert "sign-in?success=True" in APIClient().post(endpoint, {"password": str(uuid4())}).url
+        assert "INVALID_PASSWORD_TOKEN" in APIClient().post(endpoint, {"password": str(uuid4())}).url
     assert admin.post(ACTIVATIONS, preview, format="json").json()["skipped"] == 1
     assert admin.post(ACTIVATIONS, send, format="json").status_code == 400
+
+
+def test_previously_mailed_activation_only_extends_the_recorded_issue_time(roster, settings):
+    from plane.authentication.views.app.password_management import generate_password_token
+
+    user, _, _ = roster
+    issued = timezone.now().replace(microsecond=0)
+    with freeze_time(issued):
+        uid, token = generate_password_token(user)
+    with freeze_time(issued + timedelta(seconds=1)):
+        _, later_reset = generate_password_token(user)
+    key = f"activation-issued:{user.pk}"
+    endpoint = f"/auth/reset-password/{uid}/{token}/"
+    client = APIClient()
+    password = {"password": str(uuid4())}
+    assert settings.PASSWORD_RESET_TIMEOUT == 3600
+    with freeze_time(issued + timedelta(hours=2)):
+        assert "INVALID_PASSWORD_TOKEN" in client.post(endpoint, password).url
+        cache.set(key, [base36_to_int(token.split("-")[0])], timeout=settings.ACCOUNT_ACTIVATION_TIMEOUT)
+        assert "INVALID_PASSWORD_TOKEN" in client.post(f"/auth/reset-password/{uid}/{later_reset}/", password).url
+        assert "INVALID_PASSWORD_TOKEN" in client.post(endpoint[:-1] + "x/", password).url
+    with freeze_time(issued + timedelta(days=14, seconds=1)):
+        assert "INVALID_PASSWORD_TOKEN" in client.post(endpoint, password).url
+    with freeze_time(issued + timedelta(days=14)):
+        assert "sign-in?success=True" in client.post(endpoint, password).url
+        assert "INVALID_PASSWORD_TOKEN" in client.post(endpoint, password).url
+    cache.delete(key)
 
 
 def test_activation_rechecks_address_site_grants_and_signature(admin, sender, provider, roster, settings):

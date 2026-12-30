@@ -228,6 +228,8 @@ AUTH_PASSWORD_VALIDATORS = [
 
 # Password reset time the number of seconds the uniquely generated uid will be valid
 PASSWORD_RESET_TIMEOUT = 3600
+# First-password links for provisioned accounts have a separate, two-week lifetime.
+ACCOUNT_ACTIVATION_TIMEOUT = 14 * 24 * 60 * 60
 
 # Static files (CSS, JavaScript, Images)
 STATIC_URL = "/static/"

@@ -8,7 +8,13 @@ import os
 from collections import defaultdict
 from urllib.parse import urlsplit
 
+from django.conf import settings
+from django.contrib.auth.tokens import PasswordResetTokenGenerator
 from django.core import signing
+from django.core.cache import cache
+from django.utils.crypto import constant_time_compare
+from django.utils.encoding import force_bytes
+from django.utils.http import base36_to_int, urlsafe_base64_encode
 
 from plane.authentication.utils.host import base_host
 from plane.db.models import Project, ProjectMember, User, WorkspaceMember
@@ -19,6 +25,54 @@ from plane.license.utils.instance_value import get_configuration_value
 
 class ActivationError(ValueError):
     pass
+
+
+class ActivationTokenGenerator(PasswordResetTokenGenerator):
+    """Keep first-password links distinct from Django's ordinary reset tokens."""
+
+    key_salt = "plane.account-activation"
+
+    def check_token(self, user, token):
+        if (
+            not user
+            or not user.is_active
+            or user.is_bot
+            or user.is_staff
+            or user.is_superuser
+            or user.is_managed
+            or user.is_password_autoset
+            or user.is_email_verified
+            or user.masked_at
+            or user.has_usable_password()
+            or user.last_login
+            or user.last_login_time
+            or not token
+        ):
+            return False
+        try:
+            issued = base36_to_int(token.split("-", 1)[0])
+        except ValueError:
+            return False
+        if not 0 <= self._num_seconds(self._now()) - issued <= settings.ACCOUNT_ACTIVATION_TIMEOUT:
+            return False
+
+        # Django's check_token hardcodes PASSWORD_RESET_TIMEOUT. Reuse its signed
+        # user state and secret rotation without changing that process-wide setting.
+        def matches(generator):
+            return any(
+                constant_time_compare(generator._make_token_with_timestamp(user, issued, secret), token)
+                for secret in (generator.secret, *generator.secret_fallbacks)
+            )
+
+        if matches(self):
+            return True
+        # Only explicitly recorded, previously mailed activations used the reset salt.
+        # A resend cooldown, pending account or unrelated reset is not proof of issuance.
+        return issued in cache.get(f"activation-issued:{user.pk}", ()) and matches(PasswordResetTokenGenerator())
+
+
+def generate_activation_token(user):
+    return urlsafe_base64_encode(force_bytes(user.pk)), ActivationTokenGenerator().make_token(user)
 
 
 def _check(condition, message):

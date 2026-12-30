@@ -118,7 +118,8 @@ Review the site, workspace, eligible accounts and exclusions. Nothing is selecte
 default. Local HTTP deployments support preview only. Sending requires the intended
 public HTTPS app URL, email/password sign-in and configured delivery. Select recipients,
 review the exact list, then explicitly send. Plane rechecks account identity, sign-in
-history, membership and roles, and generates a fresh link at send time. Links follow
-Plane's password reset timeout. Recently submitted accounts are blocked for that interval
-using the shared cache. The browser submits one address at a time; keep the page open.
+history, membership and roles, and generates a fresh link at send time. A first-password
+link is valid for 14 days or until the account is claimed. Ordinary password resets
+and the shared activation resend cooldown each remain one hour. The browser submits
+one address at a time; keep the page open.
 If a request fails, check Sent Items before reviewing remaining recipients.
