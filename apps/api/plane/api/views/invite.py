@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+import secrets
+
 # Third party imports
+from django.db import transaction
 from rest_framework.response import Response
 from rest_framework import status
 from drf_spectacular.utils import (
@@ -90,7 +93,9 @@ class WorkspaceInvitationsViewset(BaseViewSet):
         workspace = Workspace.objects.get(slug=slug)
         serializer = WorkspaceInviteSerializer(data=request.data, context={"slug": slug})
         serializer.is_valid(raise_exception=True)
-        serializer.save(workspace=workspace, created_by=request.user)
+        with transaction.atomic():
+            WorkspaceMemberInvite.objects.retire_expired(workspace, [serializer.validated_data["email"]])
+            serializer.save(workspace=workspace, created_by=request.user, token=secrets.token_urlsafe())
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @extend_schema(
